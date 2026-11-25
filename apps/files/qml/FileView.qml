@@ -934,6 +934,8 @@ Item {
                                             onDoubleClicked: function (mouse) {
                                                 if (mouse.button === Qt.LeftButton && model.isDir) {
                                                     TabManager.openFolder(model.name);
+                                                } else if (mouse.button === Qt.LeftButton && !model.isDir) {
+                                                    FileListModel.openFile(TabManager.currentPath + "/" + model.name);
                                                 }
                                             }
 

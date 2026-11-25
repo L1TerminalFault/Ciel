@@ -52,6 +52,9 @@ public:
   Q_INVOKABLE void clearSelection();
   Q_INVOKABLE QStringList selectedPaths() const;
   Q_INVOKABLE QStringList selectedNames() const;
+  Q_INVOKABLE void openFile(const QString &filePath);
+  Q_INVOKABLE void setExtensionHandler(const QString &ext, const QString &appId,
+                                       bool remember);
 private slots:
   void onLoadStarted(const QString &path);
   void onEntriesReady(const QVector<ItemEntery> &batch);
@@ -61,10 +64,19 @@ private slots:
   void onCurrentTabChanged();
 
 signals:
+  void requestAppPicker(const QString &filePath, const QString &ext);
   void loadErrorNotify(const QString err);
   void focusedRowChanged();
 
 private:
+  bool launchDesktopEntry(const QString &desktopId,
+                          const QString &filePath) const;
+
+  QHash<QString, QString> m_extHandlers;
+
+  QString associationsFilePath() const;
+  void loadAssociations();
+  bool saveAssociations() const;
   void applySortAndFilter();
   void ensureTabManagerConnected();
 

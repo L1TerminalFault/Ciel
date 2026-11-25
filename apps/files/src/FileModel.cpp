@@ -2,9 +2,16 @@
 #include "TabManager.hpp"
 #include "files/DirCache.hpp"
 #include "files/DirLoader.hpp"
+#include <QMimeDatabase>
+#include <QProcess>
+#include <QSaveFile>
+#include <QSettings>
 #include <algorithm>
 #include <qdir.h>
 #include <qfileinfo.h>
+#include <qjsondocument.h>
+#include <qjsonobject.h>
+#include <qstandardpaths.h>
 #include <sys/stat.h>
 
 static FileListModel *s_fileListModelInstance = nullptr;
@@ -544,4 +551,178 @@ void FileListModel::refresh() {
   QMetaObject::invokeMethod(m_loader, &DirectoryLoader::loadDirectory,
                             Qt::QueuedConnection, m_currentPath,
                             m_batchLoading);
+}
+
+QString FileListModel::associationsFilePath() const {
+  const QString dir =
+      QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+  return dir + QStringLiteral("/associations.json");
+}
+
+void FileListModel::loadAssociations() {
+  QFile file(associationsFilePath());
+  if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
+    return;
+  }
+
+  const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+  if (!doc.isObject()) {
+    return;
+  }
+
+  const QJsonObject obj = doc.object();
+  m_extHandlers.clear();
+  for (auto it = obj.begin(); it != obj.end(); ++it) {
+    if (it.value().isString()) {
+      m_extHandlers.insert(it.key().toLower(), it.value().toString());
+    }
+  }
+}
+
+bool FileListModel::saveAssociations() const {
+  const QString path = associationsFilePath();
+  QDir().mkpath(QFileInfo(path).absolutePath());
+
+  QJsonObject obj;
+  for (auto it = m_extHandlers.cbegin(); it != m_extHandlers.cend(); ++it) {
+    obj.insert(it.key(), it.value());
+  }
+
+  QSaveFile out(path);
+  if (!out.open(QIODevice::WriteOnly)) {
+    return false;
+  }
+  out.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
+  return out.commit();
+}
+
+QString resolveSystemDesktopId(const QString &mimeName) {
+  const QStringList paths = {
+      QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) +
+          "/mimeapps.list",
+      QStringLiteral("/etc/xdg/mimeapps.list"),
+      QStringLiteral("/usr/share/applications/mimeapps.list")};
+
+  for (const QString &path : paths) {
+    if (!QFile::exists(path))
+      continue;
+    QSettings ini(path, QSettings::IniFormat);
+    ini.beginGroup(QStringLiteral("Default Applications"));
+    const QString raw = ini.value(mimeName).toString();
+    ini.endGroup();
+
+    const QStringList entries = raw.split(';', Qt::SkipEmptyParts);
+    if (!entries.isEmpty()) {
+      return entries.first();
+    }
+  }
+  return {};
+}
+
+void FileListModel::openFile(const QString &filePath) {
+  const QString ext = QFileInfo(filePath).suffix().toLower();
+  QString desktopId = m_extHandlers.value(ext);
+
+  if (desktopId.isEmpty()) {
+    QMimeDatabase mimeDb;
+    const auto mode = ext.isEmpty() ? QMimeDatabase::MatchDefault
+                                    : QMimeDatabase::MatchExtension;
+    const QString mimeName = mimeDb.mimeTypeForFile(filePath, mode).name();
+    desktopId = resolveSystemDesktopId(mimeName);
+  }
+
+  if (desktopId.isEmpty() || !launchDesktopEntry(desktopId, filePath)) {
+    emit requestAppPicker(filePath, ext);
+  }
+}
+
+bool FileListModel::launchDesktopEntry(const QString &desktopId,
+                                       const QString &filePath) const {
+  if (desktopId.isEmpty() || filePath.isEmpty()) {
+    return false;
+  }
+
+  const QStringList searchDirs = {
+      QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) +
+          "/applications/",
+      QStringLiteral("/usr/local/share/applications/"),
+      QStringLiteral("/usr/share/applications/")};
+
+  QString desktopPath;
+  for (const QString &dir : searchDirs) {
+    const QString candidate = dir + desktopId;
+    if (QFile::exists(candidate)) {
+      desktopPath = candidate;
+      break;
+    }
+  }
+
+  if (desktopPath.isEmpty()) {
+    return false;
+  }
+
+  QFile file(desktopPath);
+  if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    return false;
+  }
+
+  QString execLine;
+  bool inDesktopEntry = false;
+  while (!file.atEnd()) {
+    const QString line = QString::fromUtf8(file.readLine()).trimmed();
+    if (line.startsWith('[')) {
+      inDesktopEntry = (line == QStringLiteral("[Desktop Entry]"));
+      continue;
+    }
+    if (inDesktopEntry && line.startsWith(QStringLiteral("Exec="))) {
+      execLine = line.mid(5).trimmed();
+      break;
+    }
+  }
+
+  if (execLine.isEmpty()) {
+    return false;
+  }
+
+  QStringList parts = QProcess::splitCommand(execLine);
+  if (parts.isEmpty()) {
+    return false;
+  }
+
+  const QString program = parts.takeFirst();
+  QStringList args;
+  bool insertedFile = false;
+
+  for (const QString &arg : parts) {
+    if (arg == QStringLiteral("%f") || arg == QStringLiteral("%F")) {
+      args.append(filePath);
+      insertedFile = true;
+    } else if (arg == QStringLiteral("%u") || arg == QStringLiteral("%U")) {
+      args.append(QUrl::fromLocalFile(filePath).toString());
+      insertedFile = true;
+    } else if (arg.startsWith('%')) {
+      continue;
+    } else {
+      args.append(arg);
+    }
+  }
+
+  if (!insertedFile) {
+    args.append(filePath);
+  }
+
+  return QProcess::startDetached(program, args);
+}
+
+void FileListModel::setExtensionHandler(const QString &ext,
+                                        const QString &desktopId,
+                                        bool remember) {
+  if (desktopId.isEmpty()) {
+    return;
+  }
+
+  if (remember && !ext.isEmpty()) {
+    m_extHandlers.insert(ext.toLower(), desktopId);
+    saveAssociations();
+  }
 }
