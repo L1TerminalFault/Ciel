@@ -2,9 +2,11 @@
 #include "TabManager.hpp"
 #include "files/DirCache.hpp"
 #include "files/DirLoader.hpp"
+#include <QLibrary>
 #include <QMimeDatabase>
 #include <QProcess>
 #include <QSaveFile>
+#include <QSet>
 #include <QSettings>
 #include <algorithm>
 #include <qdir.h>
@@ -725,4 +727,98 @@ void FileListModel::setExtensionHandler(const QString &ext,
     m_extHandlers.insert(ext.toLower(), desktopId);
     saveAssociations();
   }
+}
+
+// Paste this static helper right inside FileListModel.cpp
+static QVariantList queryGioApps(const QString &mimeType) {
+  struct GList {
+    void *data;
+    GList *next;
+    GList *prev;
+  };
+  struct GAppInfo;
+  struct GIcon;
+
+  static QLibrary gioLib(QStringLiteral("gio-2.0"), 0);
+  if (!gioLib.isLoaded() && !gioLib.load())
+    return {};
+
+  static auto getAllForType = reinterpret_cast<GList *(*)(const char *)>(
+      gioLib.resolve("g_app_info_get_all_for_type"));
+  static auto getAll =
+      reinterpret_cast<GList *(*)()>(gioLib.resolve("g_app_info_get_all"));
+  static auto shouldShow = reinterpret_cast<int (*)(GAppInfo *)>(
+      gioLib.resolve("g_app_info_should_show"));
+  static auto getId = reinterpret_cast<const char *(*)(GAppInfo *)>(
+      gioLib.resolve("g_app_info_get_id"));
+  static auto getName = reinterpret_cast<const char *(*)(GAppInfo *)>(
+      gioLib.resolve("g_app_info_get_name"));
+  static auto getIcon = reinterpret_cast<GIcon *(*)(GAppInfo *)>(
+      gioLib.resolve("g_app_info_get_icon"));
+  static auto iconToString =
+      reinterpret_cast<char *(*)(GIcon *)>(gioLib.resolve("g_icon_to_string"));
+  static auto gFree =
+      reinterpret_cast<void (*)(void *)>(gioLib.resolve("g_free"));
+  static auto objectUnref =
+      reinterpret_cast<void (*)(void *)>(gioLib.resolve("g_object_unref"));
+  static auto listFreeFull =
+      reinterpret_cast<void (*)(GList *, void (*)(void *))>(
+          gioLib.resolve("g_list_free_full"));
+
+  if (!getAllForType || !shouldShow || !getId || !getName || !objectUnref ||
+      !listFreeFull)
+    return {};
+
+  QVariantList results;
+  QSet<QString> seen;
+
+  auto collect = [&](GList *list, bool recommended) {
+    for (GList *it = list; it; it = it->next) {
+      auto *app = static_cast<GAppInfo *>(it->data);
+      if (!app || !shouldShow(app))
+        continue;
+
+      const QString id = QString::fromUtf8(getId(app));
+      if (id.isEmpty() || seen.contains(id))
+        continue;
+      seen.insert(id);
+
+      QString iconName;
+      if (getIcon && iconToString && gFree) {
+        if (GIcon *ic = getIcon(app)) {
+          if (char *str = iconToString(ic)) {
+            iconName = QString::fromUtf8(str);
+            if (iconName.startsWith(QLatin1String(". GThemedIcon "))) {
+              const QStringList parts = iconName.split(' ', Qt::SkipEmptyParts);
+              iconName = parts.size() > 2 ? parts.at(2) : QString();
+            }
+            gFree(str);
+          }
+        }
+      }
+
+      results.append(
+          QVariantMap{{QStringLiteral("desktopId"), id},
+                      {QStringLiteral("name"), QString::fromUtf8(getName(app))},
+                      {QStringLiteral("iconName"), iconName},
+                      {QStringLiteral("recommended"), recommended}});
+    }
+    listFreeFull(list, objectUnref);
+  };
+
+  if (!mimeType.isEmpty())
+    collect(getAllForType(mimeType.toUtf8().constData()), true);
+  if (getAll)
+    collect(getAll(), false);
+  return results;
+}
+
+QVariantList FileListModel::getAvailableApps(const QString &filePath) const {
+  QMimeDatabase mimeDb;
+  const QString ext = QFileInfo(filePath).suffix().toLower();
+  const auto mode = ext.isEmpty() ? QMimeDatabase::MatchDefault
+                                  : QMimeDatabase::MatchExtension;
+  const QString mimeName = mimeDb.mimeTypeForFile(filePath, mode).name();
+
+  return queryGioApps(mimeName);
 }

@@ -35,6 +35,8 @@ public:
   ~FileListModel() override;
 
   Q_INVOKABLE void setPath(const QString &path);
+  Q_INVOKABLE QVariantList getAvailableApps(const QString &filePath) const;
+
   Q_INVOKABLE bool createFolder(const QString &dirName);
   Q_INVOKABLE void setSettings(const FileViewSettings &settings);
   Q_INVOKABLE void syncWithTab();
@@ -55,6 +57,9 @@ public:
   Q_INVOKABLE void openFile(const QString &filePath);
   Q_INVOKABLE void setExtensionHandler(const QString &ext, const QString &appId,
                                        bool remember);
+  Q_INVOKABLE bool launchDesktopEntry(const QString &desktopId,
+                                      const QString &filePath) const;
+
 private slots:
   void onLoadStarted(const QString &path);
   void onEntriesReady(const QVector<ItemEntery> &batch);
@@ -69,9 +74,6 @@ signals:
   void focusedRowChanged();
 
 private:
-  bool launchDesktopEntry(const QString &desktopId,
-                          const QString &filePath) const;
-
   QHash<QString, QString> m_extHandlers;
 
   QString associationsFilePath() const;

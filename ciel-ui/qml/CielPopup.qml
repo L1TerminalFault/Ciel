@@ -10,6 +10,7 @@ Item {
     property bool closeOnBackdrop: true
     property real contentWidth: 440
     property real contentHeight: 280
+    property real contentPadding: 20
 
     property Item trigger: null
     property real triggerGap: 6
@@ -203,6 +204,11 @@ Item {
 
                 anchors.fill: parent
                 anchors.margins: 1
+
+                anchors.leftMargin: 1 + root.contentPadding
+                anchors.rightMargin: 1 + root.contentPadding
+                anchors.topMargin: 1 + root.contentPadding
+                anchors.bottomMargin: 1 + root.contentPadding
             }
         }
     }

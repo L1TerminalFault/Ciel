@@ -651,6 +651,9 @@ Item {
                                         loader.item.positionViewAtIndex(FileListModel.focusedRow, ListView.Contain);
                                     }
                                 }
+                                function onRequestAppPicker(filePath, ext) {
+                                    openWithPopup.openForFile(filePath, ext);
+                                }
                             }
                             Loader {
                                 id: loader
@@ -962,6 +965,164 @@ Item {
             }
         }
     }
+
+
+    
+    Connections {
+        target: FileListModel
+        function onRequestAppPicker(filePath, ext) {
+            openWithPopup.openForFile(filePath, ext)
+        }
+    }
+
+    CielPopup {
+        id: openWithPopup
+        contentWidth: 500
+        contentHeight: 700
+        contentPadding: 20
+
+        property string targetFilePath: ""
+        property string targetExt: ""
+        property string selectedDesktopId: ""
+        property var appList: []
+
+        function openForFile(filePath, ext) {
+            targetFilePath = filePath
+            targetExt = ext
+            appList = FileListModel.getAvailableApps(filePath)
+            selectedDesktopId = (appList && appList.length > 0 && appList[0].desktopId) ? appList[0].desktopId : ""
+            appScrollView.contentY = 0
+            open()
+        }
+
+        function confirmOpen() {
+            if (selectedDesktopId === "") return
+            FileListModel.launchDesktopEntry(selectedDesktopId, targetFilePath)
+            openWithPopup.close()
+        }
+
+        ColumnLayout {
+            width: openWithPopup.contentWidth - openWithPopup.contentPadding * 2
+            height: openWithPopup.contentHeight - openWithPopup.contentPadding * 2
+            spacing: 12
+
+            Text {
+                Layout.fillWidth: true
+                text: "Open With"
+                font.pixelSize: 18
+                font.weight: Font.DemiBold
+                color: Theme.textPrimary
+            }
+
+            CielScrollView {
+                id: appScrollView
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: availableWidth
+                contentHeight: appColumn.implicitHeight
+
+                Column {
+                    id: appColumn
+                    width: appScrollView.availableWidth
+                    spacing: 4
+
+                    Repeater {
+                        model: openWithPopup.appList
+
+                        delegate: Rectangle {
+                            id: appRow
+                            width: appColumn.width
+                            height: 46
+                            radius: 8
+
+                            readonly property bool isSelected: openWithPopup.selectedDesktopId === modelData.desktopId
+                            color: isSelected
+                                   ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.16)
+                                   : (rowMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.06) : "transparent")
+
+                            border.width: isSelected ? 1 : 0
+                            border.color: Theme.accent
+
+                            scale: rowMouse.pressed ? 0.985 : 1.0
+                            Behavior on scale {
+                                SpringAnimation { spring: 5.5; damping: 0.35 }
+                            }
+                            Behavior on color {
+                                ColorAnimation { duration: 100 }
+                            }
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 12
+                                spacing: 12
+
+                                Image {
+                                    Layout.preferredWidth: 26
+                                    Layout.preferredHeight: 26
+                                    sourceSize: Qt.size(26, 26)
+                                    smooth: true
+                                    source: {
+                                        if (!modelData.iconName || modelData.iconName === "")
+                                            return "image://theme/application-x-executable"
+                                        return modelData.iconName.startsWith("/")
+                                               ? "file://" + modelData.iconName
+                                               : "image://theme/" + modelData.iconName
+                                    }
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData.name
+                                    font.pixelSize: 14
+                                    font.weight: appRow.isSelected ? Font.Medium : Font.Normal
+                                    color: Theme.textPrimary
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            MouseArea {
+                                id: rowMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                onClicked: openWithPopup.selectedDesktopId = modelData.desktopId
+                                onDoubleClicked: {
+                                    openWithPopup.selectedDesktopId = modelData.desktopId
+                                    openWithPopup.confirmOpen()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+
+                CielButton {
+                    text: "Cancel"
+                    onClicked: {
+                        openWithPopup.close()
+                    }
+                }
+
+                CielButton {
+                    Layout.alignment: Qt.AlignRight
+                    text: "Open"
+                    primary: true
+                    enabled: openWithPopup.selectedDesktopId !== ""
+                    onClicked: {
+                        openWithPopup.confirmOpen()
+                    }
+                }
+            }
+        }
+    }
+
+
+
     CielPopup {
         id: createFolderPopup
 
