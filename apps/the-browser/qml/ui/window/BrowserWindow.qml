@@ -511,6 +511,8 @@ ApplicationWindow {
             }
         }
 
+	CielToast { id: toast }
+
         Repeater {
             id: workspaceRepeater
             model: workspaceModel
@@ -690,16 +692,16 @@ ApplicationWindow {
                                     id: customToolTip
                                 }
 
-onContextMenuRequested: request => {
-    request.accepted = true;
-    webContextMenu.tabModel = workspaceContainer.wsTabModel;
-    webContextMenu.prepareContextMenu(engineView, request);
-    webContextMenu.popup(
-        request.position.x,
-        request.position.y,
-        engineView
-    );
-}
+				onContextMenuRequested: request => {
+				    request.accepted = true;
+				    webContextMenu.tabModel = workspaceContainer.wsTabModel;
+				    webContextMenu.prepareContextMenu(engineView, request);
+				    webContextMenu.popup(
+					request.position.x,
+					request.position.y,
+					engineView
+				    );
+				}
 
                                 onJavaScriptDialogRequested: request => {
                                     request.accepted = true;
@@ -1639,6 +1641,24 @@ onContextMenuRequested: request => {
         }
     }
 
+    TextEdit {
+        id: clipboardHelper
+        visible: false
+    }
+
+    function copyCurrentUrl() {
+        let v = webContainer.currentActiveView;
+        let u = (v && v.url) ? v.url.toString() : "";
+        if (!u || u === "about:blank")
+            return;
+    
+        clipboardHelper.text = u;
+        clipboardHelper.selectAll();
+        clipboardHelper.copy();
+
+        toast.show("Successfully Copied:", u);
+    }
+
     Shortcut {
         sequence: "Ctrl+F"
         onActivated: window.openFind()
@@ -1647,6 +1667,11 @@ onContextMenuRequested: request => {
         sequence: "Ctrl+L"
         context: Qt.ApplicationShortcut
         onActivated: window.openLocation()
+    }
+    Shortcut {
+	sequence: "Ctrl+Shift+C"
+	context: Qt.ApplicationShortcut
+	onActivated: window.copyCurrentUrl()
     }
     Shortcut {
         sequence: "Escape"
