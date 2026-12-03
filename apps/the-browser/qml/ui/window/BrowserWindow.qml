@@ -72,7 +72,24 @@ ApplicationWindow {
 
     readonly property var currentWebProfile: !windowManager ? null : (isPrivate ? windowManager.privateProfile() : windowManager.profileFor(ProfileManager.activeProfileId))
 
+    property var pendingDownload: null
+
     function startDownload(downloadUrl, fileName, mimeType) {
+        if (browserConfig.folderForUrl(downloadUrl) === "") {
+            if (browserSettings.askDownloadFolder) {
+                pendingDownload = { url: downloadUrl, name: fileName, mime: mimeType };
+                downloadFolderDialog.title = "Save downloads from " + browserConfig.hostOf(downloadUrl) + " to…";
+                downloadFolderDialog.currentFolder = StandardPaths.writableLocation(StandardPaths.DownloadLocation);
+                downloadFolderDialog.open();
+                return;
+            }
+            var def = browserSettings.defaultDownloadFolder;
+            if (def !== "") {
+                browserConfig.startDownloadToFolder(downloadUrl, fileName, def, false);
+                tabRail.downloadsPopup.open();
+                return;
+            }
+        }
         browserConfig.startDownload(downloadUrl, fileName, mimeType);
         tabRail.downloadsPopup.open();
     }
@@ -576,34 +593,29 @@ ApplicationWindow {
                             if (isSettingsPage && workspaceContainer.wsTabModel)
                                 workspaceContainer.wsTabModel.updateTitle(index, "Settings");
                         }
-                        onIsCurrentPageChanged: {
-                            if (isCurrentPage) {
-                                if (webEngineLoader.item) {
-                                    webContainer.currentActiveView = webEngineLoader.item;
-                                } else if (!webEngineLoader.active) {
-                                    webEngineLoader.active = true;
-                                }
-                            }
-                        }
 
-                        property bool engineStarted: false
+			onIsCurrentPageChanged: {
+			    if (isCurrentPage) {
+				everActivated = true;
+				if (webEngineLoader.item)
+				    webContainer.currentActiveView = webEngineLoader.item;
+			    }
+			}
 
-                        Connections {
-                            target: window
+			Component.onCompleted: {
+			    if (isCurrentPage)
+			        everActivated = true;
+			}
 
-                            function onAfterRendering() {
-                                if (pageContainer.engineStarted)
-                                    return;
-                                pageContainer.engineStarted = true;
-                                webEngineLoader.active = true;
-                            }
-                        }
+			// Becomes true the first time this tab is shown, and stays true so the engine isn't destroyed
+			// (and the page reload) when switchec away.
+			property bool everActivated: isCurrentPage
 
                         Loader {
                             id: webEngineLoader
 
                             anchors.fill: parent
-                            active: false
+                            active: pageContainer.everActivated
                             asynchronous: true
                             sourceComponent: webEngineComponent
 
@@ -731,6 +743,17 @@ ApplicationWindow {
                                         var spawnedWindow = browserWindowComponent.createObject(window);
 
                                         if (spawnedWindow) {
+				            let rect = request.requestedGeometry;
+					    if (rect) {
+					        if (rect.width > 0 && rect.height > 0) {
+					            spawnedWindow.width = rect.width;
+					            spawnedWindow.height = rect.height;
+					        }
+					        if (rect.x >= 0 && rect.y >= 0) {
+					            spawnedWindow.x = rect.x;
+					            spawnedWindow.y = rect.y;
+					        }
+					    }
                                             spawnedWindow.view.acceptAsNewWindow(request);
                                         }
                                     }
@@ -1717,528 +1740,1271 @@ ApplicationWindow {
                 anchors.fill: parent
                 profile: window.currentWebProfile
                 backgroundColor: Theme.background
+
+		onWindowCloseRequested: {
+	            newWindow.close();
+		}
             }
         }
     }
 
-CielContextMenu {
-    id: webContextMenu
-
-    property var contextRequest: null
-    property var contextView: null
-    property var tabModel: null
-
-    property var navigationActions: []
-    property var linkActions: []
-    property var imageActions: []
-    property var mediaActions: []
-    property var editActions: []
-    property var richTextActions: []
-    property var directionActions: []
-    property var pageActions: []
-    property var spellSuggestions: []
-
-function hasUrl(value) {
-    return value !== undefined
-        && value !== null
-        && String(value).length > 0;
-}
-
-function hasEditFlag(flag) {
-    return contextRequest
-        && (Number(contextRequest.editFlags) & Number(flag)) !== 0;
-}
-
-function hasMediaFlag(flag) {
-    return contextRequest
-        && (Number(contextRequest.mediaFlags) & Number(flag)) !== 0;
-}
-
-function hasSelectedText() {
-    return contextRequest
-        && String(contextRequest.selectedText || "").trim().length > 0;
-}
-
-function isImageContext() {
-    return contextRequest
-        && contextRequest.mediaType === ContextMenuRequest.MediaTypeImage;
-}
-
-function isVideoOrAudioContext() {
-    if (!contextRequest)
-        return false;
-
-    return contextRequest.mediaType === ContextMenuRequest.MediaTypeVideo
-        || contextRequest.mediaType === ContextMenuRequest.MediaTypeAudio;
-}
-
-function isEditableContext() {
-    if (!contextRequest)
-        return false;
-
-    return contextRequest.isContentEditable
-        || hasEditFlag(ContextMenuRequest.CanUndo)
-        || hasEditFlag(ContextMenuRequest.CanRedo)
-        || hasEditFlag(ContextMenuRequest.CanCut)
-        || hasEditFlag(ContextMenuRequest.CanPaste)
-        || hasEditFlag(ContextMenuRequest.CanDelete);
-}
-
-function canDelete() {
-    return hasEditFlag(ContextMenuRequest.CanDelete);
-}
-
-function isPageContext() {
-    if (!contextRequest)
-        return false;
-
-    return !hasUrl(contextRequest.linkUrl)
-        && contextRequest.mediaType === ContextMenuRequest.MediaTypeNone
-        && !hasSelectedText()
-        && !isEditableContext()
-        && !String(contextRequest.misspelledWord || "").length;
-}
-
-function availableContextActions(actionIds, contextMatches) {
-    if (!contextView || !contextMatches)
-        return [];
-
-    return actionIds.filter(function(actionId) {
-        return contextView.action(actionId).enabled;
-    });
-}
-
-function prepareContextMenu(view, request) {
-    contextView = view;
-    contextRequest = request;
-
-    const link = hasUrl(request.linkUrl);
-    const image =
-        request.mediaType === ContextMenuRequest.MediaTypeImage;
-    const video =
-        request.mediaType === ContextMenuRequest.MediaTypeVideo;
-    const audio =
-        request.mediaType === ContextMenuRequest.MediaTypeAudio;
-    const media = video || audio;
-    const editable = isEditableContext();
-    const page = isPageContext();
-    const selected = hasSelectedText();
-
-    navigationActions = availableContextActions([
-        WebEngineView.Back,
-        WebEngineView.Forward,
-        WebEngineView.Stop,
-        WebEngineView.Reload,
-        WebEngineView.ReloadAndBypassCache
-    ], page);
-
-    linkActions = availableContextActions([
-        WebEngineView.OpenLinkInThisWindow,
-        WebEngineView.OpenLinkInNewTab,
-        WebEngineView.OpenLinkInNewWindow,
-        WebEngineView.CopyLinkToClipboard,
-        WebEngineView.DownloadLinkToDisk
-    ], link);
-
-    imageActions = availableContextActions([
-        WebEngineView.CopyImageToClipboard,
-        WebEngineView.CopyImageUrlToClipboard,
-        WebEngineView.DownloadImageToDisk
-    ], image);
-
-    var mediaIds = [];
-
-    if (media && !hasMediaFlag(ContextMenuRequest.MediaInError))
-        mediaIds.push(WebEngineView.ToggleMediaPlayPause);
-
-    if (media && hasMediaFlag(ContextMenuRequest.MediaHasAudio))
-        mediaIds.push(WebEngineView.ToggleMediaMute);
-
-    if (media)
-        mediaIds.push(WebEngineView.ToggleMediaLoop);
-
-    if (media && hasMediaFlag(ContextMenuRequest.MediaCanToggleControls))
-        mediaIds.push(WebEngineView.ToggleMediaControls);
-
-    if (media && hasUrl(request.mediaUrl))
-        mediaIds.push(WebEngineView.CopyMediaUrlToClipboard);
-
-    if (media && hasMediaFlag(ContextMenuRequest.MediaCanSave))
-        mediaIds.push(WebEngineView.DownloadMediaToDisk);
-
-    mediaActions = availableContextActions(mediaIds, media);
-
-    var editIds = [];
-
-    if (editable && hasEditFlag(ContextMenuRequest.CanUndo))
-        editIds.push(WebEngineView.Undo);
-
-    if (editable && hasEditFlag(ContextMenuRequest.CanRedo))
-        editIds.push(WebEngineView.Redo);
-
-    if (editable && hasEditFlag(ContextMenuRequest.CanCut))
-        editIds.push(WebEngineView.Cut);
-
-    if (hasEditFlag(ContextMenuRequest.CanCopy)
-            && (selected || editable)) {
-        editIds.push(WebEngineView.Copy);
-    }
-
-    if (editable && hasEditFlag(ContextMenuRequest.CanPaste)) {
-        editIds.push(WebEngineView.Paste);
-        editIds.push(WebEngineView.PasteAndMatchStyle);
-    }
-
-    if (editable && hasEditFlag(ContextMenuRequest.CanSelectAll))
-        editIds.push(WebEngineView.SelectAll);
-
-    editActions = availableContextActions(editIds, true);
-
-    richTextActions = availableContextActions([
-        WebEngineView.ToggleBold,
-        WebEngineView.ToggleItalic,
-        WebEngineView.ToggleUnderline,
-        WebEngineView.ToggleStrikethrough,
-        WebEngineView.AlignLeft,
-        WebEngineView.AlignCenter,
-        WebEngineView.AlignRight,
-        WebEngineView.AlignJustified,
-        WebEngineView.Indent,
-        WebEngineView.Outdent,
-        WebEngineView.InsertOrderedList,
-        WebEngineView.InsertUnorderedList
-    ], hasEditFlag(ContextMenuRequest.CanEditRichly));
-
-    directionActions = availableContextActions([
-        WebEngineView.ChangeTextDirectionLTR,
-        WebEngineView.ChangeTextDirectionRTL
-    ], !!request.isContentEditable);
-
-    spellSuggestions = String(request.misspelledWord || "").length
-        ? (request.spellCheckerSuggestions || [])
-        : [];
-
-    var pageIds = [];
-
-    if (page) {
-        pageIds.push(WebEngineView.SavePage);
-        pageIds.push(WebEngineView.ViewSource);
-    }
-
-    if (view.devToolsView)
-        pageIds.push(WebEngineView.InspectElement);
-
-    if (view.isFullScreen)
-        pageIds.push(WebEngineView.ExitFullScreen);
-
-    pageActions = availableContextActions(pageIds, true);
-}
-
-    function triggerContextAction(actionId) {
-        if (!contextView)
-            return;
-
-        contextView.action(actionId).trigger();
-        close();
-    }
-
-function groupHasItems(groupIndex) {
-    switch (groupIndex) {
-    case 0:
-        return navigationActions.length > 0;
-    case 1:
-        return hasSelectedText();
-    case 2:
-        return spellSuggestions.length > 0;
-    case 3:
-        return linkActions.length > 0;
-    case 4:
-        return isImageContext();
-    case 5:
-        return isVideoOrAudioContext();
-    case 6:
-        return editActions.length > 0 || canDelete();
-    case 7:
-        return richTextActions.length > 0;
-    case 8:
-        return directionActions.length > 0;
-    case 9:
-        return pageActions.length > 0;
-    default:
-        return false;
-    }
-}
-
-property var actionIconOverrides: ({
-    [WebEngineView.Back]: "arrow-left",
-    [WebEngineView.Forward]: "arrow-right",
-    [WebEngineView.Reload]: "arrow-clockwise",
-    [WebEngineView.Stop]: "x",
-    [WebEngineView.Copy]: "copy",
-    [WebEngineView.Cut]: "scissors",
-    [WebEngineView.Paste]: "clipboard",
-    [WebEngineView.SelectAll]: "select-all",
-    [WebEngineView.Undo]: "arrow-undo",
-    [WebEngineView.Redo]: "arrow-redo",
-    [WebEngineView.OpenLinkInNewTab]: "plus-square",
-    [WebEngineView.CopyLinkToClipboard]: "link",
-    [WebEngineView.DownloadLinkToDisk]: "download",
-    [WebEngineView.CopyImageToClipboard]: "image",
-    [WebEngineView.CopyImageUrlToClipboard]: "link",
-    [WebEngineView.DownloadImageToDisk]: "download",
-    [WebEngineView.SavePage]: "save",
-    [WebEngineView.ViewSource]: "code"
-})
-
-function actionIcon(actionId) {
-    const customIcon = actionIconOverrides[actionId];
-
-    return customIcon !== undefined
-        ? customIcon
-        : contextView.action(actionId).iconName;
-}
-
-function separatorBefore(groupIndex) {
-    if (!groupHasItems(groupIndex))
-        return false;
-
-    for (var i = 0; i < groupIndex; ++i) {
-        if (groupHasItems(i))
-            return true;
-    }
-
-    return false;
-}
-
-    component EngineActionItem: CielMenuItem {
-        required property int actionId
-
-        text: webContextMenu.contextView
-              ? webContextMenu.contextView.action(actionId).text
-              : ""
-
-        icon: webContextMenu.actionIcon(actionId) // the built in icon name => webContextMenu.contextView.action(actionId).iconName
-              ?? ""
-
-        enabled: webContextMenu.contextView
-                 ? webContextMenu.contextView.action(actionId).enabled
-                 : false
-
-        onTriggered: webContextMenu.triggerContextAction(actionId)
-    }
-
-    Repeater {
-        model: webContextMenu.navigationActions
-
-        delegate: EngineActionItem {
-            required property int modelData
-            actionId: modelData
-        }
-    }
-
-    CielMenuSeparator {
-        visible: webContextMenu.separatorBefore(1)
-    }
-
-    CielMenuItem {
-        text: {
-            const selected = String(
-                webContextMenu.contextRequest?.selectedText || ""
-            ).trim();
-
-            const snippet = selected.substring(0, 24);
-
-            return "Search " + browserSettings.engineLabel()
-                + " for \"" + snippet
-                + (selected.length > 24 ? "..." : "") + "\"";
+    CielContextMenu {
+        id: webContextMenu
+
+        property var contextRequest: null
+        property var contextView: null
+        property var tabModel: null
+
+        property var navigationActions: []
+        property var linkActions: []
+        property var imageActions: []
+        property var mediaActions: []
+        property var editActions: []
+        property var richTextActions: []
+        property var directionActions: []
+        property var pageActions: []
+        property var spellSuggestions: []
+
+        // ── helpers ──────────────────────────────────────────────────────────
+
+        // Qt action texts carry mnemonics ("&Bold", "Align &Left", "Cu&t") and
+        // sometimes a "\tShortcut" suffix. Strip both; "&&" is a literal "&".
+        function cleanText(text) {
+            return String(text || "")
+                .split("\t")[0]
+                .replace(/&&/g, "\u0001")
+                .replace(/&/g, "")
+                .replace(/\u0001/g, "&");
         }
 
-        icon: "magnifying-glass"
-        visible: webContextMenu.hasSelectedText()
+        function hasUrl(value) {
+            return value !== undefined
+                && value !== null
+                && String(value).length > 0;
+        }
 
-onTriggered: {
-    const selected = String(
-        webContextMenu.contextRequest?.selectedText || ""
-    ).trim();
+        function hasEditFlag(flag) {
+            return !!contextRequest
+                && (Number(contextRequest.editFlags) & Number(flag)) !== 0;
+        }
 
-    if (selected && webContextMenu.tabModel) {
-        webContextMenu.tabModel.addTab(
-            browserSettings.searchUrl(selected)
-        );
-    }
+        function hasMediaFlag(flag) {
+            return !!contextRequest
+                && (Number(contextRequest.mediaFlags) & Number(flag)) !== 0;
+        }
 
-    webContextMenu.close();
-}
-    }
+        function hasSelectedText() {
+            return !!contextRequest
+                && String(contextRequest.selectedText || "").trim().length > 0;
+        }
 
-    CielMenuSeparator {
-        visible: webContextMenu.separatorBefore(2)
-    }
+        function isImageContext() {
+            return !!contextRequest
+                && contextRequest.mediaType === ContextMenuRequest.MediaTypeImage;
+        }
 
-    Repeater {
-        model: webContextMenu.spellSuggestions
+        function isVideoOrAudioContext() {
+            if (!contextRequest)
+                return false;
 
-        delegate: CielMenuItem {
-            required property string modelData
+            return contextRequest.mediaType === ContextMenuRequest.MediaTypeVideo
+                || contextRequest.mediaType === ContextMenuRequest.MediaTypeAudio;
+        }
 
-            text: modelData
+        function isEditableContext() {
+            if (!contextRequest)
+                return false;
+
+            return !!contextRequest.isContentEditable
+                || hasEditFlag(ContextMenuRequest.CanUndo)
+                || hasEditFlag(ContextMenuRequest.CanRedo)
+                || hasEditFlag(ContextMenuRequest.CanCut)
+                || hasEditFlag(ContextMenuRequest.CanPaste)
+                || hasEditFlag(ContextMenuRequest.CanDelete);
+        }
+
+        function canDelete() {
+            return hasEditFlag(ContextMenuRequest.CanDelete);
+        }
+
+        // Canvas / File / Plugin (e.g. the built-in PDF viewer) have a mediaType
+        // other than None but no menu of their own, so they count as "page"
+        // context. Before, they produced an empty menu.
+        function isPageContext() {
+            if (!contextRequest)
+                return false;
+
+            return !hasUrl(contextRequest.linkUrl)
+                && !isImageContext()
+                && !isVideoOrAudioContext()
+                && !hasSelectedText()
+                && !isEditableContext()
+                && !String(contextRequest.misspelledWord || "").length;
+        }
+
+        function availableContextActions(actionIds, contextMatches) {
+            if (!contextView || !contextMatches)
+                return [];
+
+            return actionIds.filter(function (actionId) {
+                return contextView.action(actionId).enabled;
+            });
+        }
+
+        // True when the formatting toolbar should offer this action.
+        function hasAction(actionId) {
+            return richTextActions.indexOf(actionId) !== -1
+                || directionActions.indexOf(actionId) !== -1;
+        }
+
+        // ── build the menu model ─────────────────────────────────────────────
+
+        function prepareContextMenu(view, request) {
+            contextView = view;
+            contextRequest = request;
+
+            const link = hasUrl(request.linkUrl);
+            const image = request.mediaType === ContextMenuRequest.MediaTypeImage;
+            const video = request.mediaType === ContextMenuRequest.MediaTypeVideo;
+            const audio = request.mediaType === ContextMenuRequest.MediaTypeAudio;
+            const media = video || audio;
+            const editable = isEditableContext();
+            const page = isPageContext();
+            const selected = hasSelectedText();
+
+            navigationActions = availableContextActions([
+                WebEngineView.Back,
+                WebEngineView.Forward,
+                WebEngineView.Stop,
+                WebEngineView.Reload,
+                WebEngineView.ReloadAndBypassCache
+            ], page);
+
+            linkActions = availableContextActions([
+                WebEngineView.OpenLinkInThisWindow,
+                WebEngineView.OpenLinkInNewTab,
+                WebEngineView.OpenLinkInNewWindow,
+                WebEngineView.CopyLinkToClipboard,
+                WebEngineView.DownloadLinkToDisk
+            ], link);
+
+            imageActions = availableContextActions([
+                WebEngineView.CopyImageToClipboard,
+                WebEngineView.CopyImageUrlToClipboard,
+                WebEngineView.DownloadImageToDisk
+            ], image);
+
+            var mediaIds = [];
+
+            if (media && !hasMediaFlag(ContextMenuRequest.MediaInError))
+                mediaIds.push(WebEngineView.ToggleMediaPlayPause);
+
+            if (media && hasMediaFlag(ContextMenuRequest.MediaHasAudio))
+                mediaIds.push(WebEngineView.ToggleMediaMute);
+
+            if (media)
+                mediaIds.push(WebEngineView.ToggleMediaLoop);
+
+            if (media && hasMediaFlag(ContextMenuRequest.MediaCanToggleControls))
+                mediaIds.push(WebEngineView.ToggleMediaControls);
+
+            if (media && hasUrl(request.mediaUrl))
+                mediaIds.push(WebEngineView.CopyMediaUrlToClipboard);
+
+            if (media && hasMediaFlag(ContextMenuRequest.MediaCanSave))
+                mediaIds.push(WebEngineView.DownloadMediaToDisk);
+
+            mediaActions = availableContextActions(mediaIds, media);
+
+            var editIds = [];
+
+            if (editable && hasEditFlag(ContextMenuRequest.CanUndo))
+                editIds.push(WebEngineView.Undo);
+
+            if (editable && hasEditFlag(ContextMenuRequest.CanRedo))
+                editIds.push(WebEngineView.Redo);
+
+            if (editable && hasEditFlag(ContextMenuRequest.CanCut))
+                editIds.push(WebEngineView.Cut);
+
+            if (hasEditFlag(ContextMenuRequest.CanCopy) && (selected || editable))
+                editIds.push(WebEngineView.Copy);
+
+            if (editable && hasEditFlag(ContextMenuRequest.CanPaste)) {
+                editIds.push(WebEngineView.Paste);
+                editIds.push(WebEngineView.PasteAndMatchStyle);
+            }
+
+            if (editable && hasEditFlag(ContextMenuRequest.CanSelectAll))
+                editIds.push(WebEngineView.SelectAll);
+
+            editActions = availableContextActions(editIds, true);
+
+            richTextActions = availableContextActions([
+                WebEngineView.ToggleBold,
+                WebEngineView.ToggleItalic,
+                WebEngineView.ToggleUnderline,
+                WebEngineView.ToggleStrikethrough,
+                WebEngineView.AlignLeft,
+                WebEngineView.AlignCenter,
+                WebEngineView.AlignRight,
+                WebEngineView.AlignJustified,
+                WebEngineView.Indent,
+                WebEngineView.Outdent,
+                WebEngineView.InsertOrderedList,
+                WebEngineView.InsertUnorderedList
+            ], hasEditFlag(ContextMenuRequest.CanEditRichly));
+
+            directionActions = availableContextActions([
+                WebEngineView.ChangeTextDirectionLTR,
+                WebEngineView.ChangeTextDirectionRTL
+            ], !!request.isContentEditable);
+
+            spellSuggestions = String(request.misspelledWord || "").length
+                ? (request.spellCheckerSuggestions || [])
+                : [];
+
+            var pageIds = [];
+
+            if (page) {
+                pageIds.push(WebEngineView.SavePage);
+                pageIds.push(WebEngineView.ViewSource);
+            }
+
+            if (view.devToolsView)
+                pageIds.push(WebEngineView.InspectElement);
+
+            if (view.isFullScreen)
+                pageIds.push(WebEngineView.ExitFullScreen);
+
+            pageActions = availableContextActions(pageIds, true);
+        }
+
+        function triggerContextAction(actionId) {
+            if (!contextView)
+                return;
+
+            contextView.action(actionId).trigger();
+            close();
+        }
+
+        function groupHasItems(groupIndex) {
+            switch (groupIndex) {
+            case 0:
+                return navigationActions.length > 0;
+            case 1:
+                return hasSelectedText();
+            case 2:
+                return spellSuggestions.length > 0;
+            case 3:
+                return linkActions.length > 0;
+            case 4:
+                return isImageContext();
+            case 5:
+                return isVideoOrAudioContext();
+            case 6:
+                return editActions.length > 0 || canDelete();
+            case 7:
+                return richTextActions.length > 0;
+            case 8:
+                return directionActions.length > 0;
+            case 9:
+                return pageActions.length > 0;
+            default:
+                return false;
+            }
+        }
+
+        // Call after prepareContextMenu(): skip popup() when there is nothing to show.
+        function hasAnyItems() {
+            for (var i = 0; i <= 9; ++i) {
+                if (groupHasItems(i))
+                    return true;
+            }
+            return false;
+        }
+
+        function separatorBefore(groupIndex) {
+            if (!groupHasItems(groupIndex))
+                return false;
+
+            // The direction row is drawn directly under the formatting rows,
+            // so it never needs its own separator in that case.
+            if (groupIndex === 8 && groupHasItems(7))
+                return false;
+
+            for (var i = 0; i < groupIndex; ++i) {
+                if (groupHasItems(i))
+                    return true;
+            }
+
+            return false;
+        }
+
+        // ── icons (all names verified against @tabler/icons 3.55.0 outline) ──
+
+        // property var actionIconOverrides: ({
+        //     // navigation
+        //     [WebEngineView.Back]: "arrow-left",
+        //     [WebEngineView.Forward]: "arrow-right",
+        //     [WebEngineView.Stop]: "x",
+        //     [WebEngineView.Reload]: "rotate-clockwise",
+        //     [WebEngineView.ReloadAndBypassCache]: "rotate-clockwise-2",
+        //     // links
+        //     [WebEngineView.OpenLinkInThisWindow]: "browser",
+        //     [WebEngineView.OpenLinkInNewTab]: "browser-plus",
+        //     [WebEngineView.OpenLinkInNewWindow]: "app-window",
+        //     [WebEngineView.CopyLinkToClipboard]: "link",
+        //     [WebEngineView.DownloadLinkToDisk]: "download",
+        //     // images
+        //     [WebEngineView.CopyImageToClipboard]: "photo",
+        //     [WebEngineView.CopyImageUrlToClipboard]: "link",
+        //     [WebEngineView.DownloadImageToDisk]: "download",
+        //     // media
+        //     [WebEngineView.ToggleMediaPlayPause]: "player-play",
+        //     [WebEngineView.ToggleMediaMute]: "volume-off",
+        //     [WebEngineView.ToggleMediaLoop]: "repeat",
+        //     [WebEngineView.ToggleMediaControls]: "adjustments-horizontal",
+        //     [WebEngineView.CopyMediaUrlToClipboard]: "link",
+        //     [WebEngineView.DownloadMediaToDisk]: "download",
+        //     // editing
+        //     [WebEngineView.Undo]: "arrow-back-up",
+        //     [WebEngineView.Redo]: "arrow-forward-up",
+        //     [WebEngineView.Cut]: "scissors",
+        //     [WebEngineView.Copy]: "copy",
+        //     [WebEngineView.Paste]: "clipboard",
+        //     [WebEngineView.PasteAndMatchStyle]: "clipboard-text",
+        //     [WebEngineView.SelectAll]: "select-all",
+        //     // page
+        //     [WebEngineView.SavePage]: "device-floppy",
+        //     [WebEngineView.ViewSource]: "code",
+        //     [WebEngineView.InspectElement]: "zoom-code",
+        //     [WebEngineView.ExitFullScreen]: "arrows-minimize"
+        //     // The 12 rich-text actions and 2 direction actions are drawn by the
+        //     // formatting toolbar below, not as list items.
+        // })
+
+	property var actionIconOverrides: ({
+            // navigation
+            [WebEngineView.Back]: "arrow-left",
+            [WebEngineView.Forward]: "arrow-right",
+            [WebEngineView.Stop]: "x",
+            [WebEngineView.Reload]: "arrow-clockwise",
+            [WebEngineView.ReloadAndBypassCache]: "arrows-clockwise",
+            // links
+            [WebEngineView.OpenLinkInThisWindow]: "browser",
+            [WebEngineView.OpenLinkInNewTab]: "browsers",
+            [WebEngineView.OpenLinkInNewWindow]: "app-window",
+            [WebEngineView.CopyLinkToClipboard]: "link",
+            [WebEngineView.DownloadLinkToDisk]: "download-simple",
+            // images
+            [WebEngineView.CopyImageToClipboard]: "image",
+            [WebEngineView.CopyImageUrlToClipboard]: "link",
+            [WebEngineView.DownloadImageToDisk]: "download-simple",
+            // media
+            [WebEngineView.ToggleMediaPlayPause]: "play",
+            [WebEngineView.ToggleMediaMute]: "speaker-slash",
+            [WebEngineView.ToggleMediaLoop]: "repeat",
+            [WebEngineView.ToggleMediaControls]: "sliders-horizontal",
+            [WebEngineView.CopyMediaUrlToClipboard]: "link",
+            [WebEngineView.DownloadMediaToDisk]: "download-simple",
+            // editing
+            [WebEngineView.Undo]: "arrow-u-up-left",
+            [WebEngineView.Redo]: "arrow-u-up-right",
+            [WebEngineView.Cut]: "scissors",
+            [WebEngineView.Copy]: "copy",
+            [WebEngineView.Paste]: "clipboard",
+            [WebEngineView.PasteAndMatchStyle]: "clipboard-text",
+            [WebEngineView.SelectAll]: "selection-all",
+            // page
+            [WebEngineView.SavePage]: "floppy-disk",
+            [WebEngineView.ViewSource]: "code",
+            [WebEngineView.InspectElement]: "magnifying-glass",
+            [WebEngineView.ExitFullScreen]: "arrows-in-simple"
+            // The 12 rich-text actions and 2 direction actions are drawn by the
+            // formatting toolbar below, not as list items.
+        })
+
+        function actionIcon(actionId) {
+            // No fallback to action().iconName: those are freedesktop theme
+            // names ("go-previous", ...) that the icon set does not contain.
+            const icon = actionIconOverrides[actionId];
+            return icon !== undefined ? icon : "";
+        }
+
+        // ── list item for any WebEngine action ───────────────────────────────
+
+        component EngineActionItem: CielMenuItem {
+            required property int actionId
+
+            text: webContextMenu.contextView
+                  ? webContextMenu.cleanText(webContextMenu.contextView.action(actionId).text)
+                  : ""
+
+            icon: webContextMenu.actionIcon(actionId)
+
+            enabled: webContextMenu.contextView
+                     ? webContextMenu.contextView.action(actionId).enabled
+                     : false
+
+            onTriggered: webContextMenu.triggerContextAction(actionId)
+        }
+
+        // ── formatting toolbar ───────────────────────────────────────────────
+
+        component FormatButton: Item {
+            id: btn
+
+            required property int actionId
+            property string glyph: ""        // styled letter, e.g. "B"
+            property string iconName: ""     // Tabler icon when there is no glyph
+            property bool glyphBold: false
+            property bool glyphItalic: false
+            property bool glyphUnderline: false
+            property bool glyphStrike: false
+
+            readonly property bool actionEnabled: webContextMenu.contextView
+                ? webContextMenu.contextView.action(actionId).enabled
+                : false
+            readonly property string label: webContextMenu.contextView
+                ? webContextMenu.cleanText(webContextMenu.contextView.action(actionId).text)
+                : ""
+
+            width: 30
+            height: 30
+            opacity: actionEnabled ? 1.0 : 0.35
+
+            Rectangle {
+                anchors.fill: parent
+                radius: 8
+                border.width: 1
+                border.color: Theme.border
+                color: !btn.actionEnabled ? "transparent"
+                       : btnMouse.pressed ? Qt.alpha(Theme.textPrimary, 0.14)
+                       : btnMouse.containsMouse ? Qt.alpha(Theme.textPrimary, 0.08)
+                       : "transparent"
+            }
+
+            Text {
+                visible: btn.glyph !== ""
+                anchors.centerIn: parent
+                text: btn.glyph
+                font.pixelSize: 14
+                font.weight: btn.glyphBold ? Font.Black : Font.Medium
+                font.italic: btn.glyphItalic
+                font.underline: btn.glyphUnderline
+                font.strikeout: btn.glyphStrike
+                color: Theme.textPrimary
+            }
+
+            CielIcon {
+                visible: btn.glyph === "" && btn.iconName !== ""
+                anchors.centerIn: parent
+                icon: btn.iconName
+                size: Theme.XSMALL
+                color: Theme.textPrimary
+            }
+
+            MouseArea {
+                id: btnMouse
+                anchors.fill: parent
+                enabled: btn.actionEnabled
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: webContextMenu.triggerContextAction(btn.actionId)
+            }
+
+            ToolTip.visible: btnMouse.containsMouse && btn.label !== ""
+            ToolTip.delay: 500
+            ToolTip.text: btn.label
+        }
+
+        // One row of square buttons. Buttons whose action is unavailable are
+        // dropped; the row collapses when none are left.
+        component FormatRow: Item {
+            id: fr
+
+            // [{ act, glyph?, icon?, bold?, italic?, underline?, strike? }]
+            property var buttons: []
+            readonly property var shownButtons: buttons.filter(function (b) {
+                return webContextMenu.hasAction(b.act);
+            })
+
+            visible: shownButtons.length > 0
+            width: parent ? parent.width : 0
+            implicitHeight: visible ? 40 : 0
+            height: implicitHeight
+
+            Row {
+                anchors.left: parent.left
+                anchors.leftMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 4
+
+                Repeater {
+                    model: fr.shownButtons
+
+                    delegate: FormatButton {
+                        required property var modelData
+                        actionId: modelData.act
+                        glyph: modelData.glyph || ""
+                        iconName: modelData.icon || ""
+                        glyphBold: !!modelData.bold
+                        glyphItalic: !!modelData.italic
+                        glyphUnderline: !!modelData.underline
+                        glyphStrike: !!modelData.strike
+                    }
+                }
+            }
+        }
+
+        // ── menu content, in display order ───────────────────────────────────
+
+        // 0 · navigation
+        Repeater {
+            model: webContextMenu.navigationActions
+
+            delegate: EngineActionItem {
+                required property int modelData
+                actionId: modelData
+            }
+        }
+
+        // 1 · search the selection
+        CielMenuSeparator {
+            visible: webContextMenu.separatorBefore(1)
+        }
+
+        CielMenuItem {
+            text: {
+                const selected = String(
+                    webContextMenu.contextRequest?.selectedText || ""
+                ).trim();
+
+                const snippet = selected.substring(0, 24);
+
+                return "Search " + browserSettings.engineLabel()
+                    + " for \"" + snippet
+                    + (selected.length > 24 ? "..." : "") + "\"";
+            }
+
+            icon: "search"
+            visible: webContextMenu.hasSelectedText()
 
             onTriggered: {
-                if (webContextMenu.contextView) {
-                    webContextMenu.contextView.replaceMisspelledWord(
-                        modelData
-                    );
-                }
+                const selected = String(
+                    webContextMenu.contextRequest?.selectedText || ""
+                ).trim();
+
+                if (selected && webContextMenu.tabModel)
+                    webContextMenu.tabModel.addTab(browserSettings.searchUrl(selected));
 
                 webContextMenu.close();
             }
         }
-    }
 
-    CielMenuSeparator {
-        visible: webContextMenu.separatorBefore(3)
-    }
-
-    Repeater {
-        model: webContextMenu.linkActions
-
-        delegate: EngineActionItem {
-            required property int modelData
-            actionId: modelData
+        // 2 · spelling suggestions
+        CielMenuSeparator {
+            visible: webContextMenu.separatorBefore(2)
         }
-    }
 
-    CielMenuSeparator {
-        visible: webContextMenu.separatorBefore(4)
-    }
+        Repeater {
+            model: webContextMenu.spellSuggestions
 
-    CielMenuItem {
-        text: "Open image in new tab"
-        icon: "image"
-        visible: webContextMenu.isImageContext()
+            delegate: CielMenuItem {
+                required property string modelData
 
-        onTriggered: {
-            const request = webContextMenu.contextRequest;
+                text: modelData
 
-            if (request && request.mediaUrl && webContextMenu.tabModel) {
-                webContextMenu.tabModel.addTab(request.mediaUrl);
+                onTriggered: {
+                    if (webContextMenu.contextView)
+                        webContextMenu.contextView.replaceMisspelledWord(modelData);
+
+                    webContextMenu.close();
+                }
             }
-
-            webContextMenu.close();
         }
-    }
 
-    Repeater {
-        model: webContextMenu.imageActions
-
-        delegate: EngineActionItem {
-            required property int modelData
-            actionId: modelData
+        // 3 · links
+        CielMenuSeparator {
+            visible: webContextMenu.separatorBefore(3)
         }
-    }
 
-    CielMenuSeparator {
-        visible: webContextMenu.separatorBefore(5)
-    }
+        Repeater {
+            model: webContextMenu.linkActions
 
-    CielMenuItem {
-        text: webContextMenu.contextRequest?.mediaType
-              === ContextMenuRequest.MediaTypeVideo
-              ? "Open video in new tab"
-              : "Open audio in new tab"
-
-        icon: "play"
-        visible: webContextMenu.isVideoOrAudioContext()
-
-        onTriggered: {
-            const request = webContextMenu.contextRequest;
-
-            if (request && request.mediaUrl
-                    && workspaceContainer.wsTabModel) {
-                workspaceContainer.wsTabModel.addTab(request.mediaUrl);
+            delegate: EngineActionItem {
+                required property int modelData
+                actionId: modelData
             }
-
-            webContextMenu.close();
         }
-    }
 
-    Repeater {
-        model: webContextMenu.mediaActions
-
-        delegate: EngineActionItem {
-            required property int modelData
-            actionId: modelData
+        // 4 · images
+        CielMenuSeparator {
+            visible: webContextMenu.separatorBefore(4)
         }
-    }
 
-    CielMenuSeparator {
-        visible: webContextMenu.separatorBefore(6)
-    }
+        CielMenuItem {
+            text: "Open image in new tab"
+            icon: "photo"
+            visible: webContextMenu.isImageContext()
 
-    CielMenuItem {
-        text: "Delete"
-        icon: "trash"
-        visible: webContextMenu.canDelete()
+            onTriggered: {
+                const request = webContextMenu.contextRequest;
 
-        onTriggered: {
-            if (webContextMenu.contextView) {
-                webContextMenu.contextView.runJavaScript(
-                    "document.execCommand('delete')"
-                );
+                if (request && request.mediaUrl && webContextMenu.tabModel)
+                    webContextMenu.tabModel.addTab(request.mediaUrl);
+
+                webContextMenu.close();
             }
+        }
 
-            webContextMenu.close();
+        Repeater {
+            model: webContextMenu.imageActions
+
+            delegate: EngineActionItem {
+                required property int modelData
+                actionId: modelData
+            }
+        }
+
+        // 5 · video / audio
+        CielMenuSeparator {
+            visible: webContextMenu.separatorBefore(5)
+        }
+
+        CielMenuItem {
+            text: webContextMenu.contextRequest?.mediaType
+                  === ContextMenuRequest.MediaTypeVideo
+                  ? "Open video in new tab"
+                  : "Open audio in new tab"
+
+            icon: "player-play"
+            visible: webContextMenu.isVideoOrAudioContext()
+
+            onTriggered: {
+                const request = webContextMenu.contextRequest;
+
+                // Was `workspaceContainer.wsTabModel`, which does not exist in
+                // this scope (it lives inside the workspace Repeater delegate)
+                // and threw a ReferenceError on click.
+                if (request && request.mediaUrl && webContextMenu.tabModel)
+                    webContextMenu.tabModel.addTab(request.mediaUrl);
+
+                webContextMenu.close();
+            }
+        }
+
+        Repeater {
+            model: webContextMenu.mediaActions
+
+            delegate: EngineActionItem {
+                required property int modelData
+                actionId: modelData
+            }
+        }
+
+        // 6 · editing
+        CielMenuSeparator {
+            visible: webContextMenu.separatorBefore(6)
+        }
+
+        CielMenuItem {
+            text: "Delete"
+            icon: "trash"
+            visible: webContextMenu.canDelete()
+
+            onTriggered: {
+                if (webContextMenu.contextView)
+                    webContextMenu.contextView.runJavaScript("document.execCommand('delete')");
+
+                webContextMenu.close();
+            }
+        }
+
+        Repeater {
+            model: webContextMenu.editActions
+
+            delegate: EngineActionItem {
+                required property int modelData
+                actionId: modelData
+            }
+        }
+
+        // 7 · rich text toolbar (replaces "&Bold", "Align &Left", ... list items)
+        CielMenuSeparator {
+            visible: webContextMenu.separatorBefore(7)
+        }
+
+        FormatRow {
+            buttons: [
+                { act: WebEngineView.ToggleBold, glyph: "B", bold: true },
+                { act: WebEngineView.ToggleItalic, glyph: "I", italic: true },
+                { act: WebEngineView.ToggleUnderline, glyph: "U", underline: true },
+                { act: WebEngineView.ToggleStrikethrough, glyph: "S", strike: true },
+                { act: WebEngineView.InsertOrderedList, icon: "list-numbers" },
+                { act: WebEngineView.InsertUnorderedList, icon: "list" }
+            ]
+        }
+
+        FormatRow {
+            buttons: [
+                { act: WebEngineView.AlignLeft, icon: "align-left" },
+                { act: WebEngineView.AlignCenter, icon: "align-center" },
+                { act: WebEngineView.AlignRight, icon: "align-right" },
+                // Tabler has no plain "align-justified"; menu-2 is four
+                // full-width bars, which reads as justified.
+                { act: WebEngineView.AlignJustified, icon: "menu-2" },
+                { act: WebEngineView.Outdent, icon: "indent-decrease" },
+                { act: WebEngineView.Indent, icon: "indent-increase" }
+            ]
+        }
+
+        // 8 · text direction (also available in plain <input>/<textarea>)
+        CielMenuSeparator {
+            visible: webContextMenu.separatorBefore(8)
+        }
+
+        FormatRow {
+            buttons: [
+                { act: WebEngineView.ChangeTextDirectionLTR, icon: "text-direction-ltr" },
+                { act: WebEngineView.ChangeTextDirectionRTL, icon: "text-direction-rtl" }
+            ]
+        }
+
+        // 9 · page
+        CielMenuSeparator {
+            visible: webContextMenu.separatorBefore(9)
+        }
+
+        Repeater {
+            model: webContextMenu.pageActions
+
+            delegate: EngineActionItem {
+                required property int modelData
+                actionId: modelData
+            }
         }
     }
 
-    Repeater {
-        model: webContextMenu.editActions
-
-        delegate: EngineActionItem {
-            required property int modelData
-            actionId: modelData
-        }
-    }
-
-    CielMenuSeparator {
-        visible: webContextMenu.separatorBefore(7)
-    }
-
-    Repeater {
-        model: webContextMenu.richTextActions
-
-        delegate: EngineActionItem {
-            required property int modelData
-            actionId: modelData
-        }
-    }
-
-    CielMenuSeparator {
-        visible: webContextMenu.separatorBefore(8)
-    }
-
-    Repeater {
-        model: webContextMenu.directionActions
-
-        delegate: EngineActionItem {
-            required property int modelData
-            actionId: modelData
-        }
-    }
-
-    CielMenuSeparator {
-        visible: webContextMenu.separatorBefore(9)
-    }
-
-    Repeater {
-        model: webContextMenu.pageActions
-
-        delegate: EngineActionItem {
-            required property int modelData
-            actionId: modelData
-        }
-    }
-}
+// CielContextMenu {
+//     id: webContextMenu
+// 
+//     property var contextRequest: null
+//     property var contextView: null
+//     property var tabModel: null
+// 
+//     property var navigationActions: []
+//     property var linkActions: []
+//     property var imageActions: []
+//     property var mediaActions: []
+//     property var editActions: []
+//     property var richTextActions: []
+//     property var directionActions: []
+//     property var pageActions: []
+//     property var spellSuggestions: []
+// 
+// function hasUrl(value) {
+//     return value !== undefined
+//         && value !== null
+//         && String(value).length > 0;
+// }
+// 
+// function hasEditFlag(flag) {
+//     return contextRequest
+//         && (Number(contextRequest.editFlags) & Number(flag)) !== 0;
+// }
+// 
+// function hasMediaFlag(flag) {
+//     return contextRequest
+//         && (Number(contextRequest.mediaFlags) & Number(flag)) !== 0;
+// }
+// 
+// function hasSelectedText() {
+//     return contextRequest
+//         && String(contextRequest.selectedText || "").trim().length > 0;
+// }
+// 
+// function isImageContext() {
+//     return contextRequest
+//         && contextRequest.mediaType === ContextMenuRequest.MediaTypeImage;
+// }
+// 
+// function isVideoOrAudioContext() {
+//     if (!contextRequest)
+//         return false;
+// 
+//     return contextRequest.mediaType === ContextMenuRequest.MediaTypeVideo
+//         || contextRequest.mediaType === ContextMenuRequest.MediaTypeAudio;
+// }
+// 
+// function isEditableContext() {
+//     if (!contextRequest)
+//         return false;
+// 
+//     return contextRequest.isContentEditable
+//         || hasEditFlag(ContextMenuRequest.CanUndo)
+//         || hasEditFlag(ContextMenuRequest.CanRedo)
+//         || hasEditFlag(ContextMenuRequest.CanCut)
+//         || hasEditFlag(ContextMenuRequest.CanPaste)
+//         || hasEditFlag(ContextMenuRequest.CanDelete);
+// }
+// 
+// function canDelete() {
+//     return hasEditFlag(ContextMenuRequest.CanDelete);
+// }
+// 
+// function isPageContext() {
+//     if (!contextRequest)
+//         return false;
+// 
+//     return !hasUrl(contextRequest.linkUrl)
+//         && contextRequest.mediaType === ContextMenuRequest.MediaTypeNone
+//         && !hasSelectedText()
+//         && !isEditableContext()
+//         && !String(contextRequest.misspelledWord || "").length;
+// }
+// 
+// function availableContextActions(actionIds, contextMatches) {
+//     if (!contextView || !contextMatches)
+//         return [];
+// 
+//     return actionIds.filter(function(actionId) {
+//         return contextView.action(actionId).enabled;
+//     });
+// }
+// 
+// function prepareContextMenu(view, request) {
+//     contextView = view;
+//     contextRequest = request;
+// 
+//     const link = hasUrl(request.linkUrl);
+//     const image =
+//         request.mediaType === ContextMenuRequest.MediaTypeImage;
+//     const video =
+//         request.mediaType === ContextMenuRequest.MediaTypeVideo;
+//     const audio =
+//         request.mediaType === ContextMenuRequest.MediaTypeAudio;
+//     const media = video || audio;
+//     const editable = isEditableContext();
+//     const page = isPageContext();
+//     const selected = hasSelectedText();
+// 
+//     navigationActions = availableContextActions([
+//         WebEngineView.Back,
+//         WebEngineView.Forward,
+//         WebEngineView.Stop,
+//         WebEngineView.Reload,
+//         WebEngineView.ReloadAndBypassCache
+//     ], page);
+// 
+//     linkActions = availableContextActions([
+//         WebEngineView.OpenLinkInThisWindow,
+//         WebEngineView.OpenLinkInNewTab,
+//         WebEngineView.OpenLinkInNewWindow,
+//         WebEngineView.CopyLinkToClipboard,
+//         WebEngineView.DownloadLinkToDisk
+//     ], link);
+// 
+//     imageActions = availableContextActions([
+//         WebEngineView.CopyImageToClipboard,
+//         WebEngineView.CopyImageUrlToClipboard,
+//         WebEngineView.DownloadImageToDisk
+//     ], image);
+// 
+//     var mediaIds = [];
+// 
+//     if (media && !hasMediaFlag(ContextMenuRequest.MediaInError))
+//         mediaIds.push(WebEngineView.ToggleMediaPlayPause);
+// 
+//     if (media && hasMediaFlag(ContextMenuRequest.MediaHasAudio))
+//         mediaIds.push(WebEngineView.ToggleMediaMute);
+// 
+//     if (media)
+//         mediaIds.push(WebEngineView.ToggleMediaLoop);
+// 
+//     if (media && hasMediaFlag(ContextMenuRequest.MediaCanToggleControls))
+//         mediaIds.push(WebEngineView.ToggleMediaControls);
+// 
+//     if (media && hasUrl(request.mediaUrl))
+//         mediaIds.push(WebEngineView.CopyMediaUrlToClipboard);
+// 
+//     if (media && hasMediaFlag(ContextMenuRequest.MediaCanSave))
+//         mediaIds.push(WebEngineView.DownloadMediaToDisk);
+// 
+//     mediaActions = availableContextActions(mediaIds, media);
+// 
+//     var editIds = [];
+// 
+//     if (editable && hasEditFlag(ContextMenuRequest.CanUndo))
+//         editIds.push(WebEngineView.Undo);
+// 
+//     if (editable && hasEditFlag(ContextMenuRequest.CanRedo))
+//         editIds.push(WebEngineView.Redo);
+// 
+//     if (editable && hasEditFlag(ContextMenuRequest.CanCut))
+//         editIds.push(WebEngineView.Cut);
+// 
+//     if (hasEditFlag(ContextMenuRequest.CanCopy)
+//             && (selected || editable)) {
+//         editIds.push(WebEngineView.Copy);
+//     }
+// 
+//     if (editable && hasEditFlag(ContextMenuRequest.CanPaste)) {
+//         editIds.push(WebEngineView.Paste);
+//         editIds.push(WebEngineView.PasteAndMatchStyle);
+//     }
+// 
+//     if (editable && hasEditFlag(ContextMenuRequest.CanSelectAll))
+//         editIds.push(WebEngineView.SelectAll);
+// 
+//     editActions = availableContextActions(editIds, true);
+// 
+//     richTextActions = availableContextActions([
+//         WebEngineView.ToggleBold,
+//         WebEngineView.ToggleItalic,
+//         WebEngineView.ToggleUnderline,
+//         WebEngineView.ToggleStrikethrough,
+//         WebEngineView.AlignLeft,
+//         WebEngineView.AlignCenter,
+//         WebEngineView.AlignRight,
+//         WebEngineView.AlignJustified,
+//         WebEngineView.Indent,
+//         WebEngineView.Outdent,
+//         WebEngineView.InsertOrderedList,
+//         WebEngineView.InsertUnorderedList
+//     ], hasEditFlag(ContextMenuRequest.CanEditRichly));
+// 
+//     directionActions = availableContextActions([
+//         WebEngineView.ChangeTextDirectionLTR,
+//         WebEngineView.ChangeTextDirectionRTL
+//     ], !!request.isContentEditable);
+// 
+//     spellSuggestions = String(request.misspelledWord || "").length
+//         ? (request.spellCheckerSuggestions || [])
+//         : [];
+// 
+//     var pageIds = [];
+// 
+//     if (page) {
+//         pageIds.push(WebEngineView.SavePage);
+//         pageIds.push(WebEngineView.ViewSource);
+//     }
+// 
+//     if (view.devToolsView)
+//         pageIds.push(WebEngineView.InspectElement);
+// 
+//     if (view.isFullScreen)
+//         pageIds.push(WebEngineView.ExitFullScreen);
+// 
+//     pageActions = availableContextActions(pageIds, true);
+// }
+// 
+//     function triggerContextAction(actionId) {
+//         if (!contextView)
+//             return;
+// 
+//         contextView.action(actionId).trigger();
+//         close();
+//     }
+// 
+// function groupHasItems(groupIndex) {
+//     switch (groupIndex) {
+//     case 0:
+//         return navigationActions.length > 0;
+//     case 1:
+//         return hasSelectedText();
+//     case 2:
+//         return spellSuggestions.length > 0;
+//     case 3:
+//         return linkActions.length > 0;
+//     case 4:
+//         return isImageContext();
+//     case 5:
+//         return isVideoOrAudioContext();
+//     case 6:
+//         return editActions.length > 0 || canDelete();
+//     case 7:
+//         return richTextActions.length > 0;
+//     case 8:
+//         return directionActions.length > 0;
+//     case 9:
+//         return pageActions.length > 0;
+//     default:
+//         return false;
+//     }
+// }
+// 
+// property var actionIconOverrides: ({
+//     [WebEngineView.Back]: "arrow-left",
+//     [WebEngineView.Forward]: "arrow-right",
+//     [WebEngineView.Reload]: "arrow-clockwise",
+//     [WebEngineView.Stop]: "x",
+//     [WebEngineView.Copy]: "copy",
+//     [WebEngineView.Cut]: "scissors",
+//     [WebEngineView.Paste]: "clipboard",
+//     [WebEngineView.SelectAll]: "select-all",
+//     [WebEngineView.Undo]: "arrow-undo",
+//     [WebEngineView.Redo]: "arrow-redo",
+//     [WebEngineView.OpenLinkInNewTab]: "plus-square",
+//     [WebEngineView.CopyLinkToClipboard]: "link",
+//     [WebEngineView.DownloadLinkToDisk]: "download",
+//     [WebEngineView.CopyImageToClipboard]: "image",
+//     [WebEngineView.CopyImageUrlToClipboard]: "link",
+//     [WebEngineView.DownloadImageToDisk]: "download",
+//     [WebEngineView.SavePage]: "save",
+//     [WebEngineView.ViewSource]: "code"
+// })
+// 
+// function actionIcon(actionId) {
+//     const customIcon = actionIconOverrides[actionId];
+// 
+//     return customIcon !== undefined
+//         ? customIcon
+//         : contextView.action(actionId).iconName;
+// }
+// 
+// function separatorBefore(groupIndex) {
+//     if (!groupHasItems(groupIndex))
+//         return false;
+// 
+//     for (var i = 0; i < groupIndex; ++i) {
+//         if (groupHasItems(i))
+//             return true;
+//     }
+// 
+//     return false;
+// }
+// 
+//     component EngineActionItem: CielMenuItem {
+//         required property int actionId
+// 
+//         text: webContextMenu.contextView
+//               ? webContextMenu.contextView.action(actionId).text
+//               : ""
+// 
+//         icon: webContextMenu.actionIcon(actionId) // the built in icon name => webContextMenu.contextView.action(actionId).iconName
+//               ?? ""
+// 
+//         enabled: webContextMenu.contextView
+//                  ? webContextMenu.contextView.action(actionId).enabled
+//                  : false
+// 
+//         onTriggered: webContextMenu.triggerContextAction(actionId)
+//     }
+// 
+//     Repeater {
+//         model: webContextMenu.navigationActions
+// 
+//         delegate: EngineActionItem {
+//             required property int modelData
+//             actionId: modelData
+//         }
+//     }
+// 
+//     CielMenuSeparator {
+//         visible: webContextMenu.separatorBefore(1)
+//     }
+// 
+//     CielMenuItem {
+//         text: {
+//             const selected = String(
+//                 webContextMenu.contextRequest?.selectedText || ""
+//             ).trim();
+// 
+//             const snippet = selected.substring(0, 24);
+// 
+//             return "Search " + browserSettings.engineLabel()
+//                 + " for \"" + snippet
+//                 + (selected.length > 24 ? "..." : "") + "\"";
+//         }
+// 
+//         icon: "magnifying-glass"
+//         visible: webContextMenu.hasSelectedText()
+// 
+// onTriggered: {
+//     const selected = String(
+//         webContextMenu.contextRequest?.selectedText || ""
+//     ).trim();
+// 
+//     if (selected && webContextMenu.tabModel) {
+//         webContextMenu.tabModel.addTab(
+//             browserSettings.searchUrl(selected)
+//         );
+//     }
+// 
+//     webContextMenu.close();
+// }
+//     }
+// 
+//     CielMenuSeparator {
+//         visible: webContextMenu.separatorBefore(2)
+//     }
+// 
+//     Repeater {
+//         model: webContextMenu.spellSuggestions
+// 
+//         delegate: CielMenuItem {
+//             required property string modelData
+// 
+//             text: modelData
+// 
+//             onTriggered: {
+//                 if (webContextMenu.contextView) {
+//                     webContextMenu.contextView.replaceMisspelledWord(
+//                         modelData
+//                     );
+//                 }
+// 
+//                 webContextMenu.close();
+//             }
+//         }
+//     }
+// 
+//     CielMenuSeparator {
+//         visible: webContextMenu.separatorBefore(3)
+//     }
+// 
+//     Repeater {
+//         model: webContextMenu.linkActions
+// 
+//         delegate: EngineActionItem {
+//             required property int modelData
+//             actionId: modelData
+//         }
+//     }
+// 
+//     CielMenuSeparator {
+//         visible: webContextMenu.separatorBefore(4)
+//     }
+// 
+//     CielMenuItem {
+//         text: "Open image in new tab"
+//         icon: "image"
+//         visible: webContextMenu.isImageContext()
+// 
+//         onTriggered: {
+//             const request = webContextMenu.contextRequest;
+// 
+//             if (request && request.mediaUrl && webContextMenu.tabModel) {
+//                 webContextMenu.tabModel.addTab(request.mediaUrl);
+//             }
+// 
+//             webContextMenu.close();
+//         }
+//     }
+// 
+//     Repeater {
+//         model: webContextMenu.imageActions
+// 
+//         delegate: EngineActionItem {
+//             required property int modelData
+//             actionId: modelData
+//         }
+//     }
+// 
+//     CielMenuSeparator {
+//         visible: webContextMenu.separatorBefore(5)
+//     }
+// 
+//     CielMenuItem {
+//         text: webContextMenu.contextRequest?.mediaType
+//               === ContextMenuRequest.MediaTypeVideo
+//               ? "Open video in new tab"
+//               : "Open audio in new tab"
+// 
+//         icon: "play"
+//         visible: webContextMenu.isVideoOrAudioContext()
+// 
+//         onTriggered: {
+//             const request = webContextMenu.contextRequest;
+// 
+//             if (request && request.mediaUrl
+//                     && workspaceContainer.wsTabModel) {
+//                 workspaceContainer.wsTabModel.addTab(request.mediaUrl);
+//             }
+// 
+//             webContextMenu.close();
+//         }
+//     }
+// 
+//     Repeater {
+//         model: webContextMenu.mediaActions
+// 
+//         delegate: EngineActionItem {
+//             required property int modelData
+//             actionId: modelData
+//         }
+//     }
+// 
+//     CielMenuSeparator {
+//         visible: webContextMenu.separatorBefore(6)
+//     }
+// 
+//     CielMenuItem {
+//         text: "Delete"
+//         icon: "trash"
+//         visible: webContextMenu.canDelete()
+// 
+//         onTriggered: {
+//             if (webContextMenu.contextView) {
+//                 webContextMenu.contextView.runJavaScript(
+//                     "document.execCommand('delete')"
+//                 );
+//             }
+// 
+//             webContextMenu.close();
+//         }
+//     }
+// 
+//     Repeater {
+//         model: webContextMenu.editActions
+// 
+//         delegate: EngineActionItem {
+//             required property int modelData
+//             actionId: modelData
+//         }
+//     }
+// 
+//     CielMenuSeparator {
+//         visible: webContextMenu.separatorBefore(7)
+//     }
+// 
+//     Repeater {
+//         model: webContextMenu.richTextActions
+// 
+//         delegate: EngineActionItem {
+//             required property int modelData
+//             actionId: modelData
+//         }
+//     }
+// 
+//     CielMenuSeparator {
+//         visible: webContextMenu.separatorBefore(8)
+//     }
+// 
+//     Repeater {
+//         model: webContextMenu.directionActions
+// 
+//         delegate: EngineActionItem {
+//             required property int modelData
+//             actionId: modelData
+//         }
+//     }
+// 
+//     CielMenuSeparator {
+//         visible: webContextMenu.separatorBefore(9)
+//     }
+// 
+//     Repeater {
+//         model: webContextMenu.pageActions
+// 
+//         delegate: EngineActionItem {
+//             required property int modelData
+//             actionId: modelData
+//         }
+//     }
+// }
 
     CielPopup {
         id: jsDialogPopup
@@ -2373,6 +3139,21 @@ onTriggered: {
             printView = null;
         }
         onRejected: printView = null
+    }
+
+    FolderDialog {
+        id: downloadFolderDialog
+    
+        onAccepted: {
+            var p = window.pendingDownload;
+            window.pendingDownload = null;
+            if (!p)
+                return;
+            browserConfig.startDownloadToFolder(p.url, p.name,
+                window.localPathFromUrl(selectedFolder), !window.isPrivate);
+            tabRail.downloadsPopup.open();
+        }
+        onRejected: window.pendingDownload = null
     }
 
     Connections {
