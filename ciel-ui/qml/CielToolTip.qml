@@ -38,6 +38,8 @@ Item {
         id: closeDelay
         interval: 60
         onTriggered: {
+            if (cardHoverHandler.hovered) return;
+
             root.isOpen = false;
             root.useAbsoluteCoordinates = false;
         }
@@ -111,6 +113,16 @@ Item {
         scale: 0.94 + (root.openProgress * 0.06)
         opacity: root.openProgress
 
+        HoverHandler {
+            id: cardHoverHandler
+            onHoveredChanged: {
+                if (hovered) {
+                    closeDelay.stop();
+                } else {
+                    closeDelay.restart();
+                }
+            }
+        }
         CielSquircle {
             anchors.fill: parent
             color: Theme.surface
