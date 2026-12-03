@@ -10,6 +10,10 @@ Item {
     property real radius: Theme.metrics.radiusMd
     property real exponent: Theme.metrics.squircleExponent
 
+    property color gradientTop: "transparent"
+    property color gradientBottom: "transparent"
+    property bool useGradient: false
+
     property bool roundTopLeft: true
     property bool roundTopRight: true
     property bool roundBottomLeft: true
@@ -47,6 +51,9 @@ Item {
         readonly property real itemWidth: Math.max(root.width, 1.0)
         readonly property real itemHeight: Math.max(root.height, 1.0)
         readonly property color surfaceColor: root.color
+        readonly property color gradientTop: root.gradientTop
+        readonly property color gradientBottom: root.gradientBottom
+        readonly property real useGradient: root.useGradient ? 1.0 : 0.0
         readonly property color borderColor: root.borderColor
         readonly property real borderWidth: root.borderWidth
         readonly property real r: root.radius

@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Quick Qml DBus)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Quick Qml DBus Concurrent ShaderTools)
 
 qt_policy(SET QTP0001 NEW)
 qt_policy(SET QTP0004 NEW)
@@ -14,7 +14,6 @@ qt_policy(SET QTP0004 NEW)
 qt_standard_project_setup()
 
 set(CIEL_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
-
 
 file(GLOB_RECURSE FILES_SOURCES
     RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -26,6 +25,11 @@ file(GLOB_RECURSE FILES_SOURCES
 file(GLOB_RECURSE FILES_QML
     RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
     "qml/*.qml"
+)
+
+file(GLOB_RECURSE FILES_SHADERS
+    RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+    "shaders/*.frag"
 )
 
 list(REMOVE_ITEM FILES_SOURCES "src/main.cpp")
@@ -53,6 +57,7 @@ target_link_libraries(files PRIVATE
     Qt6::Quick
     Qt6::Qml
     Qt6::DBus
+    Qt6::Concurrent
 )
 
 set_target_properties(files PROPERTIES
@@ -64,6 +69,17 @@ target_compile_definitions(files PRIVATE
     CIEL_UI_IMPORT_PATH="${CIEL_ROOT}/ciel-ui/build"
 )
 
+qt_add_shaders(files "files_shaders"
+    BATCHABLE
+    PREFIX "/ciel/files/shaders"
+    BASE "shaders"
+    FILES
+        shaders/folder_fill.frag
+        shaders/neuro_noise.frag
+        shaders/gem_smoke.frag
+        shaders/liquid_metal.frag
+)
+
 qt_add_qml_module(files
     URI "Ciel.Files"
     VERSION 1.0
@@ -71,4 +87,3 @@ qt_add_qml_module(files
     SOURCES ${FILES_SOURCES}
     QML_FILES ${FILES_QML}
 )
-

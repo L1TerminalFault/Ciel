@@ -3,6 +3,7 @@ import QtQuick.Window
 import QtQuick.Controls as T
 import QtQuick.Layouts
 import Ciel.Ui
+import QtQuick.Effects
 import Ciel.Files
 import QtQuick.Controls
 
@@ -17,6 +18,10 @@ Item {
     property int quickSidebarMaxWidth: 300
 
     property bool editingPath: false
+    FolderCustomizationPage{
+      id: folderCustPage
+    }
+
     Keys.onPressed: function (event) {
         var cur = FileListModel.focusedRow;
         var count = FileListModel.rowCount();
@@ -331,9 +336,29 @@ Item {
                         }
                     }
 
-                    CielSearch {
+                    CielInput {
                         Layout.fillHeight: true
                         isPrimary: true
+                        placeholder: "Search..."
+                        preContent: Component {
+                            Item {
+                                readonly property real leftPad: 5
+                                readonly property real rightPad: 15
+
+                                implicitWidth: leftPad + searchIcon.implicitWidth + rightPad
+                                implicitHeight: searchIcon.implicitHeight
+
+                                CielIcon {
+                                    id: searchIcon
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: parent.leftPad
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    icon: "search"
+                                    color: Theme.textPrimary
+                                    size: Theme.SMALL
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -363,7 +388,7 @@ Item {
 
                     ListView {
                         Layout.fillWidth: true
-                        Layout.fillHeight: true
+                        Layout.preferredHeight: contentHeight
 
                         spacing: 4
                         model: placesModel
@@ -429,6 +454,114 @@ Item {
 
                             TapHandler {
                                 onTapped: TabManager.setCurrentPath(delegateRoot.locationPath())
+                            }
+                        }
+                    }
+                    Text {
+                        text: "Bookmarks"
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
+                    ListView {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        spacing: 4
+                        model: BookmarkManager.bookmarks
+
+                        delegate: CielSquircle {
+                            id: delegateRoot
+                            width: ListView.view.width
+                            height: 36
+                            CielContextMenu {
+                                id: bookmarkContextMenu
+                                property var selectedBookmark: null
+
+                                CielMenuItem {
+                                    text: "Open in New Tab"
+                                    icon: "external-link"
+                                    onTriggered: {
+                                        TabManager.openNewTab(modelData.path);
+                                        bookmarkContextMenu.close();
+                                    }
+                                }
+
+                                CielMenuItem {
+                                    text: "Edit..."
+                                    onTriggered: {
+                                        bookmarkpopup.bookmarkPath = modelData.path;
+                                        bookmarkpopup.bookmarkName = modelData.name;
+                                        bookmarkpopup.open();
+                                        bookmarkContextMenu.close();
+                                    }
+                                }
+
+                                CielMenuItem {
+                                    text: "Copy Path"
+                                    onTriggered: {
+                                        TabManager.setClipboardText(modelData.path);
+                                        bookmarkContextMenu.close();
+                                    }
+                                }
+
+                                CielMenuSeparator {}
+
+                                CielMenuItem {
+                                    text: "Remove Bookmark"
+                                    icon: "bookmark-x"
+                                    onTriggered: {
+                                        BookmarkManager.removeBookmark(modelData.path);
+                                        bookmarkContextMenu.close();
+                                    }
+                                }
+                            }
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.topMargin: 2
+                                anchors.bottomMargin: 2
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 12
+                                spacing: 8
+
+                                FolderIcon {
+                                    Layout.preferredWidth: 22
+                                    Layout.preferredHeight: 18
+                                    hasFiles: false
+                                }
+                                Text {
+                                    text: modelData.name
+                                    font.pixelSize: 14
+                                    font.weight: Font.Medium
+                                    color: Theme.textPrimary
+                                }
+
+                                Item {
+                                    Layout.fillWidth: true
+                                }
+                            }
+
+                            HoverHandler {
+                                id: hoverHandler
+                            }
+
+                            color: hoverHandler.hovered || TabManager.currentPath === modelData.path ? Theme.background : Theme.surface
+
+                            // Use MouseArea instead of TapHandler for ListView delegates
+                            MouseArea {
+                                anchors.fill: parent
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                preventStealing: true // Stops the ListView from scrolling when you click
+
+                                onClicked: mouse => {
+                                    if (mouse.button === Qt.LeftButton) {
+                                        TabManager.setCurrentPath(modelData.path);
+                                    } else if (mouse.button === Qt.RightButton) {
+                                        // 1. Store the specific bookmark data
+                                        bookmarkContextMenu.selectedBookmark = modelData;
+
+                                        // 2. Pass the mouse position and the delegate to the popup
+                                        bookmarkContextMenu.popup(mouse.x, mouse.y, delegateRoot);
+                                    }
+                                }
                             }
                         }
                     }
@@ -602,6 +735,9 @@ Item {
                                     }
                                 }
                             }
+                        }
+                        CielIconButton {
+                            icon: "sidebar-simple"
                         }
                     }
 
@@ -888,6 +1024,7 @@ Item {
                                                 anchors.fill: parent
                                                 anchors.margins: 4
                                                 spacing: 4
+
                                                 Item {
                                                     Layout.fillWidth: true
                                                     Layout.preferredHeight: 68
@@ -895,26 +1032,45 @@ Item {
 
                                                     Image {
                                                         id: thumbnailImage
-                                                        visible: !model.isDir && thumbnailImage.status === Image.Ready
+                                                        // Hide the original image; the MultiEffect below will draw it
+                                                        visible: false
                                                         anchors.fill: parent
                                                         source: "image://thumbnail/" + TabManager.currentPath + "/" + model.name
                                                         sourceSize.width: 280
                                                         fillMode: Image.PreserveAspectFit
                                                         asynchronous: true
                                                     }
+
+                                                    // The shadow effect applied to the thumbnail
+                                                    MultiEffect {
+                                                        source: thumbnailImage // Fixed: Matched the ID
+                                                        anchors.fill: thumbnailImage
+                                                        visible: !model.isDir && thumbnailImage.status === Image.Ready // Match visibility
+
+                                                        shadowEnabled: true
+                                                        shadowColor: "#40000000" // 25% opacity black
+                                                        shadowBlur: 0.2
+                                                        shadowVerticalOffset: 0
+                                                        shadowHorizontalOffset: 0
+                                                    }
+
+                                                    // Fallback if there is no thumbnail or it fails to load
                                                     FileIcon {
                                                         visible: !model.isDir && thumbnailImage.status === Image.Error
                                                         anchors.centerIn: parent
                                                     }
 
+                                                    // Folder icon fallback
                                                     FolderIcon {
-                                                        visible: model.isDir && thumbnailImage.status === Image.Error
+                                                        visible: model.isDir
                                                         anchors.centerIn: parent
                                                     }
                                                 }
+
                                                 Item {
                                                     Layout.fillHeight: true
                                                 }
+
                                                 Text {
                                                     text: model.name
                                                     color: Theme.textPrimary
@@ -966,12 +1122,10 @@ Item {
         }
     }
 
-
-    
     Connections {
         target: FileListModel
         function onRequestAppPicker(filePath, ext) {
-            openWithPopup.openForFile(filePath, ext)
+            openWithPopup.openForFile(filePath, ext);
         }
     }
 
@@ -987,18 +1141,19 @@ Item {
         property var appList: []
 
         function openForFile(filePath, ext) {
-            targetFilePath = filePath
-            targetExt = ext
-            appList = FileListModel.getAvailableApps(filePath)
-            selectedDesktopId = (appList && appList.length > 0 && appList[0].desktopId) ? appList[0].desktopId : ""
-            appScrollView.contentY = 0
-            open()
+            targetFilePath = filePath;
+            targetExt = ext;
+            appList = FileListModel.getAvailableApps(filePath);
+            selectedDesktopId = (appList && appList.length > 0 && appList[0].desktopId) ? appList[0].desktopId : "";
+            appScrollView.contentY = 0;
+            open();
         }
 
         function confirmOpen() {
-            if (selectedDesktopId === "") return
-            FileListModel.launchDesktopEntry(selectedDesktopId, targetFilePath)
-            openWithPopup.close()
+            if (selectedDesktopId === "")
+                return;
+            FileListModel.launchDesktopEntry(selectedDesktopId, targetFilePath);
+            openWithPopup.close();
         }
 
         ColumnLayout {
@@ -1036,19 +1191,22 @@ Item {
                             radius: 8
 
                             readonly property bool isSelected: openWithPopup.selectedDesktopId === modelData.desktopId
-                            color: isSelected
-                                   ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.16)
-                                   : (rowMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.06) : "transparent")
+                            color: isSelected ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.16) : (rowMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.06) : "transparent")
 
                             border.width: isSelected ? 1 : 0
                             border.color: Theme.accent
 
                             scale: rowMouse.pressed ? 0.985 : 1.0
                             Behavior on scale {
-                                SpringAnimation { spring: 5.5; damping: 0.35 }
+                                SpringAnimation {
+                                    spring: 5.5
+                                    damping: 0.35
+                                }
                             }
                             Behavior on color {
-                                ColorAnimation { duration: 100 }
+                                ColorAnimation {
+                                    duration: 100
+                                }
                             }
 
                             RowLayout {
@@ -1064,10 +1222,8 @@ Item {
                                     smooth: true
                                     source: {
                                         if (!modelData.iconName || modelData.iconName === "")
-                                            return "image://theme/application-x-executable"
-                                        return modelData.iconName.startsWith("/")
-                                               ? "file://" + modelData.iconName
-                                               : "image://theme/" + modelData.iconName
+                                            return "image://theme/application-x-executable";
+                                        return modelData.iconName.startsWith("/") ? "file://" + modelData.iconName : "image://theme/" + modelData.iconName;
                                     }
                                 }
 
@@ -1087,8 +1243,8 @@ Item {
                                 hoverEnabled: true
                                 onClicked: openWithPopup.selectedDesktopId = modelData.desktopId
                                 onDoubleClicked: {
-                                    openWithPopup.selectedDesktopId = modelData.desktopId
-                                    openWithPopup.confirmOpen()
+                                    openWithPopup.selectedDesktopId = modelData.desktopId;
+                                    openWithPopup.confirmOpen();
                                 }
                             }
                         }
@@ -1104,7 +1260,7 @@ Item {
                 CielButton {
                     text: "Cancel"
                     onClicked: {
-                        openWithPopup.close()
+                        openWithPopup.close();
                     }
                 }
 
@@ -1114,14 +1270,12 @@ Item {
                     primary: true
                     enabled: openWithPopup.selectedDesktopId !== ""
                     onClicked: {
-                        openWithPopup.confirmOpen()
+                        openWithPopup.confirmOpen();
                     }
                 }
             }
         }
     }
-
-
 
     CielPopup {
         id: createFolderPopup
@@ -1188,6 +1342,7 @@ Item {
             }
         }
     }
+
     CielContextMenu {
         id: emptySpaceContextMenu
 
@@ -1220,7 +1375,45 @@ Item {
             text: "Bookmark"
             icon: "bookmark"
             shortcut: "Ctrl+B"
+            function generateSafeBookmarkName(path) {
+                if (!path || path === "/")
+                    return "Root";
+                var cleanPath = path.replace(/\/+$/, "");
+                var parts = cleanPath.split("/");
+                var baseName = parts[parts.length - 1];
+                if (!baseName)
+                    baseName = "Folder";
+                var list = BookmarkManager.bookmarks;
+                if (!list)
+                    return baseName;
+
+                var pathExists = false;
+                var existingNames = [];
+
+                for (var i = 0; i < list.length; i++) {
+                    if (list[i].path === path) {
+                        pathExists = true;
+                    }
+                    existingNames.push(list[i].name);
+                }
+
+                if (pathExists)
+                    return baseName;
+
+                var finalName = baseName;
+                var counter = 2;
+
+                while (existingNames.indexOf(finalName) !== -1) {
+                    finalName = baseName + " (" + counter + ")";
+                    counter++;
+                }
+
+                return finalName;
+            }
             onTriggered: {
+                bookmarkpopup.bookmarkName = generateSafeBookmarkName(TabManager.currentPath);
+                bookmarkpopup.bookmarkPath = TabManager.currentPath;
+                bookmarkpopup.open();
                 emptySpaceContextMenu.close();
             }
         }
@@ -1250,6 +1443,8 @@ Item {
             icon: "info"
             shortcut: "Alt+Enter"
             onTriggered: {
+                folderProp.folderPath = TabManager.currentPath;
+                folderProp.open();
                 emptySpaceContextMenu.close();
             }
         }
@@ -1258,7 +1453,19 @@ Item {
     CielContextMenu {
         id: fileContextMenu
         property bool bookmarkBtn: true
-
+        CielMenuItem {
+            text: "Open"
+            onTriggered: {
+                fileContextMenu.close();
+            }
+        }
+        CielMenuItem {
+            text: "Open With"
+            onTriggered: {
+                fileContextMenu.close();
+            }
+        }
+        CielMenuSeparator {}
         CielMenuItem {
             text: "Duplicate"
             shortcut: "Ctrl+D"
@@ -1306,6 +1513,13 @@ Item {
         }
         CielMenuSeparator {}
 
+        CielMenuItem{
+          text: "Customize"
+          onTriggered: {
+            folderCustPage.open();
+            fileContextMenu.close();
+          }
+        }
         CielMenuItem {
             text: "Rename"
             icon: "pencil"
@@ -1352,6 +1566,12 @@ Item {
                 fileContextMenu.close();
             }
         }
+    }
+    FolderPropertiesPopup {
+        id: folderProp
+    }
+    BookMarkPopup {
+        id: bookmarkpopup
     }
 
     CielPopup {

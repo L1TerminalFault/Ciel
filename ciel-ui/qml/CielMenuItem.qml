@@ -10,6 +10,7 @@ Item {
     property string shortcut: ""
     property bool destructive: false
     property bool isEnabled: true
+    property bool forceIconSpace: true
 
     signal triggered
 
@@ -43,10 +44,13 @@ Item {
         spacing: 8
 
         Item {
-            implicitWidth: Theme.SMALL
-            implicitHeight: Theme.SMALL
-            Layout.preferredWidth: Theme.SMALL
-            Layout.preferredHeight: Theme.SMALL
+            // Only take up space if there is an icon, OR if forceIconSpace is true
+            visible: root.icon.length > 0 || root.forceIconSpace
+
+            implicitWidth: visible ? Theme.SMALL : 0
+            implicitHeight: visible ? Theme.SMALL : 0
+            Layout.preferredWidth: visible ? Theme.SMALL : 0
+            Layout.preferredHeight: visible ? Theme.SMALL : 0
             Layout.alignment: Qt.AlignVCenter
 
             CielIcon {

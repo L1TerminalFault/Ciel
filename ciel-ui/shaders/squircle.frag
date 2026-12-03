@@ -9,12 +9,15 @@ layout(std140, binding = 0) uniform buf {
     float itemWidth;
     float itemHeight;
     vec4 surfaceColor;
+    vec4 gradientTop;
+    vec4 gradientBottom;
+    float useGradient;
     vec4 borderColor;
     float borderWidth;
     float r;
     float p;
     float aa;
-    vec4 cornerControl; // Added uniform vector: (TopLeft, TopRight, BottomLeft, BottomRight)
+    vec4 cornerControl;
 };
 
 float superellipseNorm(vec2 v, float exp) {
@@ -25,26 +28,20 @@ float superellipseNorm(vec2 v, float exp) {
 void main() {
     vec2 size = vec2(itemWidth, itemHeight);
     vec2 halfSize = size * 0.5;
-    
-    // Track the raw, un-mirrored pixel coordinate relative to the window frame space
     vec2 pixelPos = qt_TexCoord0 * size;
     
-    // Map tracking vectors to absolute quadrant positions relative to the screen center
     bool isLeft = (pixelPos.x < halfSize.x);
     bool isTop  = (pixelPos.y < halfSize.y);
     
-    // Extract the exact activation multiplier flag assigned for this coordinate zone
     float enabled;
     if (isTop) {
-        enabled = isLeft ? cornerControl.x : cornerControl.y; // TopLeft vs TopRight
+        enabled = isLeft ? cornerControl.x : cornerControl.y;
     } else {
-        enabled = isLeft ? cornerControl.z : cornerControl.w; // BottomLeft vs BottomRight
+        enabled = isLeft ? cornerControl.z : cornerControl.w;
     }
 
-    // Mirror to positive quadrant coordinates for standard box calculation loops
     vec2 pos = abs(pixelPos - halfSize);
 
-    // Apply the selection modifier to drop the effective rounding threshold to absolute 0
     float actualRadius = r * enabled;
     float cornerRadius = clamp(actualRadius, 0.0, min(halfSize.x, halfSize.y));
     
@@ -61,17 +58,19 @@ void main() {
     float delta = fwidth(dist);
     float outerAlpha = clamp(0.5 - dist / max(delta, 0.001), 0.0, 1.0);
 
+    float t = clamp(qt_TexCoord0.y, 0.0, 1.0);
+    vec4 fillColor = mix(surfaceColor, mix(gradientTop, gradientBottom, t), useGradient);
+
     vec4 finalColor;
     if (borderWidth > 0.0) {
         float innerDist = dist + borderWidth;
         float borderDelta = fwidth(innerDist);
         float innerAlpha = clamp(0.5 - innerDist / max(borderDelta, 0.001), 0.0, 1.0);
-        finalColor = mix(borderColor, surfaceColor, innerAlpha);
+        finalColor = mix(borderColor, fillColor, innerAlpha);
     } else {
-        finalColor = surfaceColor;
+        finalColor = fillColor;
     }
 
     float combinedAlpha = outerAlpha * finalColor.a * qt_Opacity;
     fragColor = vec4(finalColor.rgb * combinedAlpha, combinedAlpha);
 }
-

@@ -58,7 +58,7 @@ Item {
 
             x: root.checked ? (root.maxX - (mouseArea.pressed ? 3 : 0)) : root.minX
 
-            color: root.checked ? "#FFFFFF" : Theme.textPrimary
+            color: root.checked ? "#FFFFFF" : Theme.border
 
             Behavior on x {
                 CielSpring {
