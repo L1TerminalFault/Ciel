@@ -106,11 +106,21 @@ public:
   Q_INVOKABLE void retryDownload(const QString &id);
   Q_INVOKABLE void openFolder(const QString &path);
   Q_INVOKABLE void clearFinished();
+  Q_INVOKABLE QString hostOf(const QUrl &url) const;
+  Q_INVOKABLE QString folderForUrl(const QUrl &url) const;
+  Q_INVOKABLE QString folderForHost(const QString &host) const;
+  Q_INVOKABLE void setFolderForHost(const QString &host, const QString &folder);
+  Q_INVOKABLE void removeFolderForHost(const QString &host);
+  Q_INVOKABLE void clearDownloadFolders();
+  Q_INVOKABLE QVariantList downloadFolderRules() const;
+  Q_INVOKABLE void startDownloadToFolder(const QUrl &url, const QString &filename,
+                                         const QString &folder, bool remember);
 
 signals:
   void newTabUrlChanged();
   void homeUrlChanged();
   void searchTemplateChanged();
+  void downloadFoldersChanged();
 
 private slots:
   void onDownloadStarted(const QString &id, const QString &filename,
@@ -131,4 +141,5 @@ private:
   QString m_searchTemplate{
       QStringLiteral("https://www.google.com/search?q=%s")};
   DownloadsModel *m_model{nullptr};
+  void callStartDownload(const QUrl &url, const QString &customDest);
 };
