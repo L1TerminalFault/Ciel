@@ -22,6 +22,8 @@ Settings {
     property bool spellCheckEnabled: true
     property string userAgentPreset: "default"
     property string stockUserAgent: ""
+    property bool askDownloadFolder: false
+    property string defaultDownloadFolder: ""
 
     function engineChoices() {
         return [
@@ -175,5 +177,7 @@ Settings {
         smoothScrolling = true;
         spellCheckEnabled = true;
         userAgentPreset = "default";
+        askDownloadFolder = false;
+        defaultDownloadFolder = "";
     }
 }
