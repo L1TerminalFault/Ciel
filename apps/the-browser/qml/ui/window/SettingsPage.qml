@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
 import Ciel.Ui
+import QtQuick.Dialogs
 
 Item {
     id: root
@@ -14,6 +15,22 @@ Item {
             return true;
         var q = searchQuery.toLowerCase();
         return title.toLowerCase().indexOf(q) !== -1 || detail.toLowerCase().indexOf(q) !== -1;
+    }
+
+    function toLocalPath(u) {
+        var s = u.toString();
+        s = s.replace(/^file:\/\/\/([A-Za-z]:)/, "$1");
+        s = s.replace(/^file:\/\//, "");
+        return decodeURIComponent(s);
+    }
+    
+    FolderDialog {
+        id: folderDialog
+        title: "Choose default download folder"
+        onAccepted: {
+            if (settings)
+                settings.defaultDownloadFolder = root.toLocalPath(selectedFolder);
+        }
     }
 
     component ToggleRow: Item {
@@ -182,6 +199,92 @@ Item {
         }
     }
 
+    component PathRow: Item {
+        id: row
+        property string title: ""
+        property string detail: ""
+        property string value: ""
+        property string placeholder: ""
+        property bool active: true
+        signal committed(string path)
+        signal browseRequested
+        readonly property bool shown: active && root.matches(title, detail)
+    
+        width: parent ? parent.width : 0
+        height: shown ? Math.max(62, textCol.implicitHeight + 24) : 0
+        visible: shown
+    
+        function commit() {
+            var t = field.text.trim();
+            if (t !== row.value)
+                row.committed(t);
+        }
+    
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 16
+            anchors.rightMargin: 16
+            spacing: 12
+    
+            ColumnLayout {
+                id: textCol
+                Layout.fillWidth: true
+                spacing: 2
+    
+                Text {
+                    text: row.title
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                    color: Theme.textPrimary
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
+    
+                Text {
+                    text: row.detail
+                    font.pixelSize: 11
+                    color: Theme.textSecondary
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+            }
+    
+            CielInput {
+                id: field
+                Layout.preferredWidth: 260
+                Layout.preferredHeight: 36
+                Layout.alignment: Qt.AlignVCenter
+                placeholder: row.placeholder
+                text: row.value
+                onAccepted: query => row.commit()
+            }
+    
+            CielButton {
+                text: "Browse…"
+                Layout.alignment: Qt.AlignVCenter
+                onClicked: row.browseRequested()
+            }
+        }
+    
+        // Save when the field loses focus, not only on Enter
+        Connections {
+            target: field.inputField
+            ignoreUnknownSignals: true
+            function onActiveFocusChanged() {
+                if (field.inputField && !field.inputField.activeFocus)
+                    row.commit();
+            }
+        }
+    
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: row.shown ? 1 : 0
+            color: Theme.border
+        }
+    }
+
     Item {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
@@ -236,8 +339,7 @@ Item {
 
                     Item {
                         anchors.centerIn: parent
-                        visible: searchQuery.length > 0 && !generalBlock.visible && !contentBlock.visible && !privacyBlock.visible
-
+                        visible: searchQuery.length > 0 && !generalBlock.visible && !contentBlock.visible && !downloadsBlock.visible && !privacyBlock.visible
                         ColumnLayout {
                             anchors.centerIn: parent
                             spacing: 8
@@ -435,6 +537,63 @@ Item {
                                                 onToggled: {
                                                     if (settings)
                                                         settings.smoothScrolling = !settings.smoothScrolling;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+				ColumnLayout {
+                                    id: downloadsBlock
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    visible: askFolderRow.shown || defaultFolderRow.shown
+                                
+                                    Text {
+                                        text: "Downloads"
+                                        font.pixelSize: 13
+                                        color: Theme.textSecondary
+                                        visible: downloadsBlock.visible
+                                    }
+                                
+                                    CielSquircle {
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: downloadsCol.implicitHeight
+                                        color: Theme.surface
+                                        borderWidth: 1
+                                        borderColor: Theme.border
+                                
+                                        Column {
+                                            id: downloadsCol
+                                            width: parent.width
+                                
+                                            ToggleRow {
+                                                id: askFolderRow
+                                                title: "Ask where to save files"
+                                                detail: "Choose a folder the first time a site downloads something. The choice is remembered for that site."
+                                                on: settings ? settings.askDownloadFolder : false
+                                                onToggled: {
+                                                    if (settings)
+                                                        settings.askDownloadFolder = !settings.askDownloadFolder;
+                                                }
+                                            }
+                                
+                                            PathRow {
+                                                id: defaultFolderRow
+                                                title: "Default download location"
+                                                detail: "Used when no folder is saved for a site. Leave empty for the system default."
+                                                placeholder: "System default"
+                                                active: settings ? !settings.askDownloadFolder : false
+                                                value: settings ? settings.defaultDownloadFolder : ""
+                                                onCommitted: path => {
+                                                    if (settings)
+                                                        settings.defaultDownloadFolder = path;
+                                                }
+                                                onBrowseRequested: {
+                                                    // Linux-style path; adjust if you target Windows
+                                                    if (settings && settings.defaultDownloadFolder !== "")
+                                                        folderDialog.currentFolder = "file://" + settings.defaultDownloadFolder;
+                                                    folderDialog.open();
                                                 }
                                             }
                                         }
