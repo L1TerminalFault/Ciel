@@ -9,6 +9,74 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QUrlQuery>
+#include <QDir>
+#include <QSettings>
+
+namespace {
+const QString kFoldersGroup = QStringLiteral("ciel/downloadFolders");
+
+QString normalizeHost(const QString &host) {
+  QString h = host.trimmed().toLower();
+  if (h.startsWith(QLatin1String("www.")))
+    h.remove(0, 4);
+  return h;
+}
+
+QString toLocalFolder(const QString &folder) {
+  QString f = folder.trimmed();
+  if (f.startsWith(QLatin1String("file:")))
+    return QDir::cleanPath(QUrl(f).toLocalFile());
+  if (f == QLatin1String("~") || f.startsWith(QLatin1String("~/")))
+    f = QDir::homePath() + f.mid(1);
+  return QDir::cleanPath(f);
+}
+
+// Most specific rule wins: a.b.example.com -> b.example.com -> example.com
+QString lookupFolder(const QString &host) {
+  QString h = normalizeHost(host);
+  if (h.isEmpty())
+    return {};
+  QSettings s;
+  s.beginGroup(kFoldersGroup);
+  while (!h.isEmpty()) {
+    const QString v = s.value(h).toString();
+    if (!v.isEmpty())
+      return v;
+    const int dot = h.indexOf(QLatin1Char('.'));
+    if (dot < 0)
+      break;
+    h = h.mid(dot + 1);
+  }
+  return {};
+}
+
+QString uniquePath(const QString &dir, const QString &filename) {
+  const QString name = QFileInfo(filename).fileName(); // strips any path parts
+  if (name.isEmpty())
+    return {};
+  const QDir d(dir);
+  if (!QFileInfo::exists(d.filePath(name)))
+    return d.filePath(name);
+
+  QString base, ext;
+  const int tar = name.toLower().indexOf(QLatin1String(".tar."));
+  if (tar > 0) {
+    base = name.left(tar);
+    ext = name.mid(tar);
+  } else {
+    const QFileInfo fi(name);
+    base = fi.completeBaseName();
+    ext = fi.suffix().isEmpty() ? QString() : QLatin1Char('.') + fi.suffix();
+  }
+  for (int n = 1; n < 10000; ++n) {
+    const QString c =
+        d.filePath(QStringLiteral("%1 (%2)%3").arg(base).arg(n).arg(ext));
+    if (!QFileInfo::exists(c))
+      return c;
+  }
+  return d.filePath(name);
+}
+} // namespace
 
 DownloadsModel::DownloadsModel(QObject *parent) : QAbstractListModel(parent) {}
 
@@ -320,8 +388,53 @@ void BrowserConfig::fetchInitialDownloads() {
   }
 }
 
+// void BrowserConfig::startDownload(const QUrl &url, const QString &filename,
+//                                   const QString &mimeType) {
+//   QDBusInterface iface(QStringLiteral("org.ciel.Downloads"),
+//                        QStringLiteral("/org/ciel/Downloads"),
+//                        QStringLiteral("org.ciel.Downloads"),
+//                        QDBusConnection::sessionBus());
+//   if (!iface.isValid())
+//     return;
+// 
+//   QString customDest;
+//   if (!filename.isEmpty()) {
+//     QDBusReply<QString> destReply =
+//         iface.call(QStringLiteral("ResolveDestination"), filename, mimeType);
+//     if (destReply.isValid()) {
+//       customDest = destReply.value();
+//     }
+//   }
+// 
+//   iface.call(QStringLiteral("StartDownload"), url.toString(), customDest);
+// }
+
+void BrowserConfig::callStartDownload(const QUrl &url,
+                                      const QString &customDest) {
+  QDBusInterface iface(QStringLiteral("org.ciel.Downloads"),
+                       QStringLiteral("/org/ciel/Downloads"),
+                       QStringLiteral("org.ciel.Downloads"),
+                       QDBusConnection::sessionBus());
+  if (!iface.isValid())
+    return;
+  iface.call(QStringLiteral("StartDownload"), url.toString(), customDest);
+}
+
 void BrowserConfig::startDownload(const QUrl &url, const QString &filename,
                                   const QString &mimeType) {
+  // 1) Per-site folder rule
+  if (!filename.isEmpty()) {
+    const QString folder = folderForUrl(url);
+    if (!folder.isEmpty() && QDir().mkpath(folder)) {
+      const QString dest = uniquePath(folder, filename);
+      if (!dest.isEmpty()) {
+        callStartDownload(url, dest);
+        return;
+      }
+    }
+  }
+
+  // 2) Existing behaviour
   QDBusInterface iface(QStringLiteral("org.ciel.Downloads"),
                        QStringLiteral("/org/ciel/Downloads"),
                        QStringLiteral("org.ciel.Downloads"),
@@ -333,12 +446,24 @@ void BrowserConfig::startDownload(const QUrl &url, const QString &filename,
   if (!filename.isEmpty()) {
     QDBusReply<QString> destReply =
         iface.call(QStringLiteral("ResolveDestination"), filename, mimeType);
-    if (destReply.isValid()) {
+    if (destReply.isValid())
       customDest = destReply.value();
-    }
   }
-
   iface.call(QStringLiteral("StartDownload"), url.toString(), customDest);
+}
+
+void BrowserConfig::startDownloadToFolder(const QUrl &url,
+                                          const QString &filename,
+                                          const QString &folder,
+                                          bool remember) {
+  const QString dir = toLocalFolder(folder);
+  if (dir.isEmpty() || !QDir().mkpath(dir))
+    return;
+  if (remember)
+    setFolderForHost(hostOf(url), dir);
+
+  const QString dest = filename.isEmpty() ? QString() : uniquePath(dir, filename);
+  callStartDownload(url, dest);
 }
 
 void BrowserConfig::pauseDownload(const QString &id) {
@@ -427,4 +552,60 @@ void BrowserConfig::onDownloadFinished(const QString &id,
 void BrowserConfig::onDownloadFailed(const QString &id,
                                      const QString &error_message) {
   m_model->onFailed(id, error_message);
+}
+
+QString BrowserConfig::hostOf(const QUrl &url) const {
+  return normalizeHost(url.host());
+}
+
+QString BrowserConfig::folderForUrl(const QUrl &url) const {
+  return lookupFolder(url.host());
+}
+
+QString BrowserConfig::folderForHost(const QString &host) const {
+  return lookupFolder(host);
+}
+
+void BrowserConfig::setFolderForHost(const QString &host,
+                                     const QString &folder) {
+  const QString h = normalizeHost(host);
+  const QString dir = toLocalFolder(folder);
+  if (h.isEmpty() || dir.isEmpty())
+    return;
+  QSettings s;
+  s.beginGroup(kFoldersGroup);
+  s.setValue(h, dir);
+  s.endGroup();
+  s.sync();
+  emit downloadFoldersChanged();
+}
+
+void BrowserConfig::removeFolderForHost(const QString &host) {
+  QSettings s;
+  s.beginGroup(kFoldersGroup);
+  s.remove(normalizeHost(host));
+  s.endGroup();
+  s.sync();
+  emit downloadFoldersChanged();
+}
+
+void BrowserConfig::clearDownloadFolders() {
+  QSettings s;
+  s.beginGroup(kFoldersGroup);
+  s.remove(QString());
+  s.endGroup();
+  s.sync();
+  emit downloadFoldersChanged();
+}
+
+QVariantList BrowserConfig::downloadFolderRules() const {
+  QSettings s;
+  s.beginGroup(kFoldersGroup);
+  QStringList keys = s.childKeys();
+  keys.sort();
+  QVariantList out;
+  for (const QString &k : keys)
+    out.append(QVariantMap{{QStringLiteral("host"), k},
+                           {QStringLiteral("folder"), s.value(k).toString()}});
+  return out;
 }
